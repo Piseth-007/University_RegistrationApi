@@ -44,4 +44,8 @@ php artisan boost:install
 ```
 
 Boost replaces these bootstrap instructions with guidelines tailored to the application. After installation, read `AGENTS.md` again and continue with the user's original request using the generated guidelines.
+
+
+
+Add to CLAUDE.md: When committing or pushing code, don't mention Claude or include Claude attribution in any Git commit message.
 </laravel-boost-guidelines>

@@ -7,6 +7,7 @@ use App\Http\Requests\Auth\RegisterRequest;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -164,8 +165,10 @@ class AuthController extends Controller
     }
 
     // Handle Google OAuth Callback
-    public function handleGoogleCallback(Request $request): JsonResponse
+    public function handleGoogleCallback(Request $request): JsonResponse|RedirectResponse
     {
+        $frontendCallbackUrl = rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/').'/auth/google/callback';
+
         try {
             /** @var \Laravel\Socialite\Two\GoogleProvider $driver */
             $driver = Socialite::driver('google');
@@ -174,6 +177,12 @@ class AuthController extends Controller
             $studentRole = Role::where('name', 'student')->first();
 
             if (! $studentRole) {
+                if (! $request->expectsJson()) {
+                    return redirect()->away(
+                        $frontendCallbackUrl.'?error='.urlencode('Student role is not configured.')
+                    );
+                }
+
                 return response()->json([
                     'message' => 'Student role is not configured.',
                 ], 500);
@@ -207,12 +216,24 @@ class AuthController extends Controller
 
             $token = $user->createToken('auth_token')->plainTextToken;
 
+            if (! $request->expectsJson()) {
+                return redirect()->away(
+                    $frontendCallbackUrl.'?token='.urlencode($token)
+                );
+            }
+
             return response()->json([
                 'message' => 'Google login successful.',
                 'user' => $user->load('role'),
                 'token' => $token,
             ]);
         } catch (Throwable $e) {
+            if (! $request->expectsJson()) {
+                return redirect()->away(
+                    $frontendCallbackUrl.'?error='.urlencode('Google login failed. Please try again.')
+                );
+            }
+
             return response()->json([
                 'message' => 'Google login failed. Please try again.',
                 'error' => $e->getMessage(),
