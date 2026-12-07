@@ -1,0 +1,359 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Application\StoreApplicationRequest;
+use App\Http\Requests\Application\SubmitApplicationRequest;
+use App\Http\Requests\Application\UpdateAcademicBackgroundRequest;
+use App\Http\Requests\Application\UpdatePersonalInfoRequest;
+use App\Http\Requests\Application\UpdateProgramSelectionRequest;
+use App\Models\Application;
+use App\Models\Major;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+class ApplicationController extends Controller
+{
+    public function index(Request $request): JsonResponse
+    {
+        $applications = $request->user()
+            ->applications()
+            ->with(['faculty', 'major', 'personalInfo', 'academicBackground'])
+            ->latest('id')
+            ->get()
+            ->map(fn (Application $application) => $this->formatApplication($application));
+
+        return response()->json([
+            'message' => 'Applications retrieved successfully.',
+            'data' => $applications,
+        ]);
+    }
+
+    public function store(StoreApplicationRequest $request): JsonResponse
+    {
+        $user = $request->user();
+        $academicYear = $request->validated('academic_year') ?: Application::defaultAcademicYear();
+
+        $existing = $user->applications()
+            ->where('academic_year', $academicYear)
+            ->where('status', '!=', Application::STATUS_REJECTED)
+            ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name'])
+            ->first();
+
+        if ($existing) {
+            return response()->json([
+                'message' => "You already have an active application for the {$academicYear} academic year.",
+                'data' => $this->formatApplication($existing, includeTimeline: true),
+            ], 409);
+        }
+
+        $application = DB::transaction(function () use ($user, $academicYear) {
+            $application = Application::create([
+                'user_id' => $user->id,
+                'reference_number' => Application::generateReferenceNumber($academicYear),
+                'academic_year' => $academicYear,
+                'status' => Application::STATUS_DRAFT,
+            ]);
+
+            $application->personalInfo()->create([
+                'email' => $user->email,
+            ]);
+
+            $application->statusHistories()->create([
+                'from_status' => null,
+                'to_status' => Application::STATUS_DRAFT,
+                'activity' => 'Application created',
+                'description' => "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year.",
+                'updated_by' => $user->id,
+            ]);
+
+            return $application;
+        });
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+
+        return response()->json([
+            'message' => 'Application draft created successfully.',
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ], 201);
+    }
+
+    public function current(Request $request): JsonResponse
+    {
+        $application = $request->user()
+            ->applications()
+            ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name'])
+            ->latest('id')
+            ->first();
+
+        if (! $application) {
+            return response()->json([
+                'message' => 'No application found for your account yet.',
+            ], 404);
+        }
+
+        return response()->json([
+            'message' => 'Current application retrieved successfully.',
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ]);
+    }
+
+    public function show(Request $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+
+        return response()->json([
+            'message' => 'Application retrieved successfully.',
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ]);
+    }
+
+    public function updatePersonalInfo(UpdatePersonalInfoRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        if ($locked = $this->ensureEditable($application)) {
+            return $locked;
+        }
+
+        $data = collect($request->validated())->except('save_as_draft')->all();
+
+        $application->personalInfo()->updateOrCreate(
+            ['application_id' => $application->id],
+            $data,
+        );
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground']);
+
+        return response()->json([
+            'message' => $request->boolean('save_as_draft')
+                ? 'Personal information draft saved successfully.'
+                : 'Personal information updated successfully.',
+            'data' => $this->formatApplication($application),
+        ]);
+    }
+
+    public function updateAcademicBackground(UpdateAcademicBackgroundRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        if ($locked = $this->ensureEditable($application)) {
+            return $locked;
+        }
+
+        $data = collect($request->validated())->except('save_as_draft')->all();
+
+        $application->academicBackground()->updateOrCreate(
+            ['application_id' => $application->id],
+            $data,
+        );
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground']);
+
+        return response()->json([
+            'message' => $request->boolean('save_as_draft')
+                ? 'Academic background draft saved successfully.'
+                : 'Academic background updated successfully.',
+            'data' => $this->formatApplication($application),
+        ]);
+    }
+
+    public function updateProgram(UpdateProgramSelectionRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        if ($locked = $this->ensureEditable($application)) {
+            return $locked;
+        }
+
+        $validated = $request->validated();
+        $major = Major::findOrFail($validated['major_id']);
+
+        $application->update([
+            'faculty_id' => $validated['faculty_id'],
+            'major_id' => $major->id,
+            'degree_level' => $validated['degree_level'] ?? $major->degree_level,
+            'study_mode' => $validated['study_mode'] ?? $major->study_mode,
+        ]);
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground']);
+
+        return response()->json([
+            'message' => 'Faculty and major selection saved successfully.',
+            'data' => $this->formatApplication($application),
+        ]);
+    }
+
+    public function submit(SubmitApplicationRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        if ($locked = $this->ensureEditable($application)) {
+            return $locked;
+        }
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents']);
+        $progress = $application->getStepProgress();
+
+        $missingSections = [];
+        if (! $progress['personal_info_completed']) {
+            $missingSections['personal_info'] = ['Personal information section is incomplete.'];
+        }
+        if (! $progress['academic_background_completed']) {
+            $missingSections['academic_background'] = ['Academic background section is incomplete.'];
+        }
+        if (! $progress['program_selection_completed']) {
+            $missingSections['program'] = ['Faculty and major selection is incomplete.'];
+        }
+        if (! $progress['documents_completed']) {
+            $missingSections['documents'] = ['All required supporting documents must be uploaded before submitting.'];
+        }
+
+        if (! empty($missingSections)) {
+            return response()->json([
+                'message' => 'Please complete all required application sections before submitting.',
+                'errors' => $missingSections,
+            ], 422);
+        }
+
+        $previousStatus = $application->status;
+        $nextStatus = $previousStatus === Application::STATUS_NEED_CORRECTION
+            ? Application::STATUS_RESUBMITTED
+            : Application::STATUS_SUBMITTED;
+
+        DB::transaction(function () use ($request, $application, $previousStatus, $nextStatus) {
+            $application->update([
+                'status' => $nextStatus,
+                'declaration_accepted' => true,
+                'submitted_at' => now(),
+            ]);
+
+            $activity = $nextStatus === Application::STATUS_RESUBMITTED
+                ? 'Corrected application resubmitted'
+                : 'Application submitted';
+
+            $programName = $application->major?->name
+                ? " for {$application->major->name}"
+                : '';
+
+            $description = $nextStatus === Application::STATUS_RESUBMITTED
+                ? "Corrected application {$application->reference_number} was resubmitted for Admissions Officer verification."
+                : "Online application {$application->reference_number} completed and officially submitted{$programName}.";
+
+            $application->statusHistories()->create([
+                'from_status' => $previousStatus,
+                'to_status' => $nextStatus,
+                'activity' => $activity,
+                'description' => $description,
+                'updated_by' => $request->user()->id,
+            ]);
+        });
+
+        $application->refresh()->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+
+        return response()->json([
+            'message' => $nextStatus === Application::STATUS_RESUBMITTED
+                ? 'Application resubmitted successfully.'
+                : 'Application submitted successfully.',
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ]);
+    }
+
+    public function status(Request $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+
+        $applicantName = $application->personalInfo?->full_name_english
+            ?: $application->user?->name
+            ?: $request->user()->name;
+
+        return response()->json([
+            'message' => 'Application status retrieved successfully.',
+            'data' => [
+                'summary' => [
+                    'application_id' => $application->id,
+                    'reference_number' => $application->reference_number,
+                    'applicant_name' => $applicantName,
+                    'academic_year' => $application->academic_year,
+                    'selected_faculty' => $application->faculty?->name,
+                    'selected_major' => $application->major?->name,
+                    'submission_date' => $application->submitted_at?->toIso8601String(),
+                    'current_status' => $application->status,
+                    'status_label' => $application->statusLabel(),
+                ],
+                'progress' => $application->getStepProgress(),
+                'timeline' => $application->buildTimeline(),
+                'officer_feedback' => [
+                    'has_correction_request' => $application->status === Application::STATUS_NEED_CORRECTION,
+                    'feedback_message' => $application->officer_feedback,
+                    'correction_reason' => $application->correction_reason,
+                    'required_document_or_info' => $application->required_document_or_info,
+                    'correction_deadline' => $application->correction_deadline?->toDateString(),
+                    'no_feedback_message' => $application->defaultNoFeedbackMessage(),
+                ],
+                'history_logs' => $application->statusHistories->map(fn ($log) => [
+                    'id' => $log->id,
+                    'from_status' => $log->from_status,
+                    'to_status' => $log->to_status,
+                    'activity' => $log->activity,
+                    'description' => $log->description,
+                    'updated_by' => $log->actor?->name ?? 'University Registration System',
+                    'created_at' => $log->created_at?->toIso8601String(),
+                ])->values(),
+            ],
+        ]);
+    }
+
+    private function ensureOwner(Request $request, Application $application): ?JsonResponse
+    {
+        if ((int) $application->user_id !== (int) $request->user()->id) {
+            return response()->json([
+                'message' => 'You are not authorized to access this application.',
+            ], 403);
+        }
+
+        return null;
+    }
+
+    private function ensureEditable(Application $application): ?JsonResponse
+    {
+        if (! $application->isEditable()) {
+            return response()->json([
+                'message' => "This application cannot be edited while its status is '{$application->statusLabel()}'.",
+            ], 422);
+        }
+
+        return null;
+    }
+
+    private function formatApplication(Application $application, bool $includeTimeline = false): array
+    {
+        $payload = $application->toArray();
+        $payload['status_label'] = $application->statusLabel();
+        $payload['progress'] = $application->getStepProgress();
+
+        if ($includeTimeline) {
+            $payload['timeline'] = $application->buildTimeline();
+        }
+
+        return $payload;
+    }
+}
