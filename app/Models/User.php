@@ -27,6 +27,7 @@ class User extends Authenticatable
         'email',
         'password',
         'role_id',
+        'faculty_id',
         'google_id',
         'avatar'
     ];
@@ -42,8 +43,14 @@ class User extends Authenticatable
         ];
     }
 
-    public function role():BelongsTo{
+    public function role(): BelongsTo
+    {
         return $this->belongsTo(Role::class);
+    }
+
+    public function faculty(): BelongsTo
+    {
+        return $this->belongsTo(Faculty::class);
     }
 
     public function applications(): HasMany

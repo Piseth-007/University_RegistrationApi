@@ -15,77 +15,136 @@ class MajorController extends Controller
 {
     private const CACHE_KEY_ACTIVE = 'catalog:majors:active';
 
+    private const SUMMARY_COLUMNS = [
+        'id',
+        'faculty_id',
+        'slug',
+        'name',
+        'degree_level',
+        'study_mode',
+        'duration',
+        'degree_awarded',
+        'summary',
+        'is_active',
+    ];
+
+    private const FULL_COLUMNS = [
+        'id',
+        'faculty_id',
+        'slug',
+        'name',
+        'degree_level',
+        'study_mode',
+        'duration',
+        'degree_awarded',
+        'summary',
+        'introduction',
+        'learning_objectives',
+        'curriculum',
+        'admission_requirements',
+        'career_opportunities',
+        'is_active',
+    ];
+
     public function index(Request $request): JsonResponse
     {
         $includeInactive = $request->boolean('include_inactive');
+        $summaryOnly = $request->boolean('summary_only');
         $facultyParam = $request->query('faculty_id');
         $degreeLevel = $request->query('degree_level');
         $studyMode = $request->query('study_mode');
         $search = trim((string) $request->query('search', ''));
+        $perPage = (int) $request->query('per_page', 0);
+
+        $columns = $summaryOnly ? self::SUMMARY_COLUMNS : self::FULL_COLUMNS;
 
         $isDefaultQuery = ! $includeInactive
+            && ! $summaryOnly
             && empty($facultyParam)
             && (empty($degreeLevel) || $degreeLevel === 'ALL')
             && (empty($studyMode) || $studyMode === 'ALL')
-            && $search === '';
+            && $search === ''
+            && $perPage <= 0;
 
         if ($isDefaultQuery) {
-            $majors = Cache::remember(self::CACHE_KEY_ACTIVE, 300, function () {
+            $majors = Cache::remember(self::CACHE_KEY_ACTIVE, 300, function () use ($columns) {
                 return Major::query()
-                    ->with('faculty')
+                    ->select($columns)
+                    ->with('faculty:id,slug,name,short_name')
                     ->where('is_active', true)
                     ->orderBy('id')
                     ->get();
             });
-        } else {
-            $query = Major::query()
-                ->with('faculty')
-                ->orderBy('id');
 
-            if (! $includeInactive) {
-                $query->where('is_active', true);
+            return response()->json([
+                'message' => 'Majors retrieved successfully.',
+                'data' => $majors,
+            ]);
+        }
+
+        $query = Major::query()
+            ->select($columns)
+            ->with('faculty:id,slug,name,short_name')
+            ->orderBy('id');
+
+        if (! $includeInactive) {
+            $query->where('is_active', true);
+        }
+
+        if ($facultyParam) {
+            if (is_numeric($facultyParam)) {
+                $query->where('faculty_id', (int) $facultyParam);
+            } else {
+                $query->whereHas('faculty', fn ($q) => $q->where('slug', $facultyParam));
             }
+        }
 
-            if ($facultyParam) {
-                if (is_numeric($facultyParam)) {
-                    $query->where('faculty_id', (int) $facultyParam);
-                } else {
-                    $query->whereHas('faculty', fn ($q) => $q->where('slug', $facultyParam));
-                }
-            }
+        if ($degreeLevel && $degreeLevel !== 'ALL') {
+            $query->where('degree_level', $degreeLevel);
+        }
 
-            if ($degreeLevel && $degreeLevel !== 'ALL') {
-                $query->where('degree_level', $degreeLevel);
-            }
+        if ($studyMode && $studyMode !== 'ALL') {
+            $query->where('study_mode', $studyMode);
+        }
 
-            if ($studyMode && $studyMode !== 'ALL') {
-                $query->where('study_mode', $studyMode);
-            }
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'ilike', "%{$search}%")
+                    ->orWhere('summary', 'ilike', "%{$search}%")
+                    ->orWhereHas('faculty', fn ($fq) => $fq->where('name', 'ilike', "%{$search}%"));
+            });
+        }
 
-            if ($search !== '') {
-                $query->where(function ($q) use ($search) {
-                    $q->where('name', 'ilike', "%{$search}%")
-                        ->orWhere('summary', 'ilike', "%{$search}%")
-                        ->orWhereHas('faculty', fn ($fq) => $fq->where('name', 'ilike', "%{$search}%"));
-                });
-            }
+        if ($perPage > 0) {
+            $paginated = $query->paginate(min($perPage, 100));
 
-            $majors = $query->get();
+            return response()->json([
+                'message' => 'Majors retrieved successfully.',
+                'data' => $paginated->items(),
+                'meta' => [
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'per_page' => $paginated->perPage(),
+                    'total' => $paginated->total(),
+                ],
+            ]);
         }
 
         return response()->json([
             'message' => 'Majors retrieved successfully.',
-            'data' => $majors,
+            'data' => $query->get(),
         ]);
     }
 
     public function show(Major $major): JsonResponse
     {
-        $major->load('faculty');
+        $cached = Cache::remember("catalog:major:{$major->id}", 300, function () use ($major) {
+            return $major->load('faculty:id,slug,name,short_name');
+        });
 
         return response()->json([
             'message' => 'Major retrieved successfully.',
-            'data' => $major,
+            'data' => $cached,
         ]);
     }
 
@@ -97,9 +156,10 @@ class MajorController extends Controller
             $validated['slug'] = Str::slug($validated['name']);
         }
 
-        $major = Major::create($validated)->load('faculty');
+        $major = Major::create($validated)->load('faculty:id,slug,name,short_name');
         Cache::forget(self::CACHE_KEY_ACTIVE);
         Cache::forget('catalog:faculties:active');
+        Cache::forget("catalog:faculty:{$major->faculty_id}");
 
         return response()->json([
             'message' => 'Major created successfully.',
@@ -109,21 +169,29 @@ class MajorController extends Controller
 
     public function update(UpdateMajorRequest $request, Major $major): JsonResponse
     {
+        $oldFacultyId = $major->faculty_id;
         $major->update($request->validated());
         Cache::forget(self::CACHE_KEY_ACTIVE);
+        Cache::forget("catalog:major:{$major->id}");
         Cache::forget('catalog:faculties:active');
+        Cache::forget("catalog:faculty:{$oldFacultyId}");
+        Cache::forget("catalog:faculty:{$major->faculty_id}");
 
         return response()->json([
             'message' => 'Major updated successfully.',
-            'data' => $major->fresh()->load('faculty'),
+            'data' => $major->fresh()->load('faculty:id,slug,name,short_name'),
         ]);
     }
 
     public function destroy(Major $major): JsonResponse
     {
+        $majorId = $major->id;
+        $facultyId = $major->faculty_id;
         $major->delete();
         Cache::forget(self::CACHE_KEY_ACTIVE);
+        Cache::forget("catalog:major:{$majorId}");
         Cache::forget('catalog:faculties:active');
+        Cache::forget("catalog:faculty:{$facultyId}");
 
         return response()->json([
             'message' => 'Major deleted successfully.',

@@ -15,14 +15,26 @@ class FacultyController extends Controller
 {
     private const CACHE_KEY_ACTIVE = 'catalog:faculties:active';
 
+    private const LIST_COLUMNS = [
+        'id',
+        'slug',
+        'name',
+        'short_name',
+        'description',
+        'image',
+        'is_active',
+    ];
+
     public function index(Request $request): JsonResponse
     {
         $includeInactive = $request->boolean('include_inactive');
         $search = trim((string) $request->query('search', ''));
+        $perPage = (int) $request->query('per_page', 0);
 
-        if (! $includeInactive && $search === '') {
+        if (! $includeInactive && $search === '' && $perPage <= 0) {
             $faculties = Cache::remember(self::CACHE_KEY_ACTIVE, 300, function () {
                 return Faculty::query()
+                    ->select(self::LIST_COLUMNS)
                     ->where('is_active', true)
                     ->withCount([
                         'majors' => fn ($q) => $q->where('is_active', true),
@@ -30,45 +42,66 @@ class FacultyController extends Controller
                     ->orderBy('id')
                     ->get();
             });
-        } else {
-            $query = Faculty::query()
-                ->withCount([
-                    'majors' => fn ($q) => $q->where('is_active', true),
-                ])
-                ->orderBy('id');
 
-            if (! $includeInactive) {
-                $query->where('is_active', true);
-            }
+            return response()->json([
+                'message' => 'Faculties retrieved successfully.',
+                'data' => $faculties,
+            ]);
+        }
 
-            if ($search !== '') {
-                $query->where(function ($q) use ($search) {
-                    $q->where('name', 'ilike', "%{$search}%")
-                        ->orWhere('short_name', 'ilike', "%{$search}%")
-                        ->orWhere('description', 'ilike', "%{$search}%");
-                });
-            }
+        $query = Faculty::query()
+            ->select(self::LIST_COLUMNS)
+            ->withCount([
+                'majors' => fn ($q) => $q->where('is_active', true),
+            ])
+            ->orderBy('id');
 
-            $faculties = $query->get();
+        if (! $includeInactive) {
+            $query->where('is_active', true);
+        }
+
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'ilike', "%{$search}%")
+                    ->orWhere('short_name', 'ilike', "%{$search}%")
+                    ->orWhere('description', 'ilike', "%{$search}%");
+            });
+        }
+
+        if ($perPage > 0) {
+            $paginated = $query->paginate(min($perPage, 100));
+
+            return response()->json([
+                'message' => 'Faculties retrieved successfully.',
+                'data' => $paginated->items(),
+                'meta' => [
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'per_page' => $paginated->perPage(),
+                    'total' => $paginated->total(),
+                ],
+            ]);
         }
 
         return response()->json([
             'message' => 'Faculties retrieved successfully.',
-            'data' => $faculties,
+            'data' => $query->get(),
         ]);
     }
 
     public function show(Faculty $faculty): JsonResponse
     {
-        $faculty->load([
-            'majors' => fn ($q) => $q->where('is_active', true)->orderBy('id'),
-        ])->loadCount([
-            'majors' => fn ($q) => $q->where('is_active', true),
-        ]);
+        $cached = Cache::remember("catalog:faculty:{$faculty->id}", 300, function () use ($faculty) {
+            return $faculty->load([
+                'majors' => fn ($q) => $q->where('is_active', true)->orderBy('id'),
+            ])->loadCount([
+                'majors' => fn ($q) => $q->where('is_active', true),
+            ]);
+        });
 
         return response()->json([
             'message' => 'Faculty retrieved successfully.',
-            'data' => $faculty,
+            'data' => $cached,
         ]);
     }
 
@@ -93,6 +126,7 @@ class FacultyController extends Controller
     {
         $faculty->update($request->validated());
         Cache::forget(self::CACHE_KEY_ACTIVE);
+        Cache::forget("catalog:faculty:{$faculty->id}");
         Cache::forget('catalog:majors:active');
 
         return response()->json([
@@ -103,8 +137,10 @@ class FacultyController extends Controller
 
     public function destroy(Faculty $faculty): JsonResponse
     {
+        $facultyId = $faculty->id;
         $faculty->delete();
         Cache::forget(self::CACHE_KEY_ACTIVE);
+        Cache::forget("catalog:faculty:{$facultyId}");
         Cache::forget('catalog:majors:active');
 
         return response()->json([

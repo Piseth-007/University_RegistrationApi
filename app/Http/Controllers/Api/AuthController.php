@@ -47,7 +47,7 @@ class AuthController extends Controller
 
             return response()->json([
                 'message' => 'Registration successful.',
-                'user' => $user->load('role'),
+                'user' => $user->load(['role', 'faculty:id,slug,name,short_name']),
                 'token' => $token,
             ], 201);
         } catch (Throwable $e) {
@@ -74,7 +74,7 @@ class AuthController extends Controller
                 $request->session()->regenerate();
             }
 
-            $user = $request->user()->load('role');
+            $user = $request->user()->load(['role', 'faculty:id,slug,name,short_name']);
             $token = $user->createToken('auth_token')->plainTextToken;
 
             return response()->json([
@@ -104,7 +104,7 @@ class AuthController extends Controller
 
             return response()->json([
                 'message' => 'User retrieved successfully.',
-                'user' => $user->load('role'),
+                'user' => $user->load(['role', 'faculty:id,slug,name,short_name']),
             ]);
         } catch (Throwable $e) {
             return response()->json([
@@ -224,7 +224,7 @@ class AuthController extends Controller
 
             return response()->json([
                 'message' => 'Google login successful.',
-                'user' => $user->load('role'),
+                'user' => $user->load(['role', 'faculty:id,slug,name,short_name']),
                 'token' => $token,
             ]);
         } catch (Throwable $e) {
