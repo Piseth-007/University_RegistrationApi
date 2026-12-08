@@ -1,16 +1,23 @@
 <?php
 
+use App\Http\Controllers\Api\AdminApplicationController;
 use App\Http\Controllers\Api\AdminDocumentVerificationController;
+use App\Http\Controllers\Api\AdminExaminationController;
 use App\Http\Controllers\Api\ApplicationController;
 use App\Http\Controllers\Api\ApplicationDocumentController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\ExaminationController;
 use App\Http\Controllers\Api\FacultyController;
 use App\Http\Controllers\Api\MajorController;
+use App\Http\Controllers\Api\NotificationController;
+use App\Http\Controllers\Api\ProfileController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('auth')->group(function () {
     Route::post('/register', [AuthController::class, 'register']);
     Route::post('/login', [AuthController::class, 'login']);
+    Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
+    Route::post('/reset-password', [AuthController::class, 'resetPassword']);
     Route::get('google', [AuthController::class, 'redirectToGoogle']);
     Route::get('google/callback', [AuthController::class, 'handleGoogleCallback']);
 });
@@ -20,11 +27,30 @@ Route::middleware('auth:sanctum')->prefix('auth')->group(function () {
     Route::get('/user', [AuthController::class, 'user']);
 });
 
+// Authenticated User Profile & Settings
+Route::middleware('auth:sanctum')->prefix('profile')->group(function () {
+    Route::get('/', [ProfileController::class, 'show']);
+    Route::put('/', [ProfileController::class, 'update']);
+    Route::put('/password', [ProfileController::class, 'changePassword']);
+});
+
+// Authenticated Portal Notifications (Students, Staff, Admins)
+Route::middleware('auth:sanctum')->prefix('notifications')->group(function () {
+    Route::get('/', [NotificationController::class, 'index']);
+    Route::patch('/read-all', [NotificationController::class, 'markAllRead']);
+    Route::get('/{notification}', [NotificationController::class, 'show']);
+    Route::patch('/{notification}/read', [NotificationController::class, 'markRead']);
+    Route::delete('/{notification}', [NotificationController::class, 'destroy']);
+});
+
 // Public Academic Catalog
 Route::get('/faculties', [FacultyController::class, 'index']);
 Route::get('/faculties/{faculty}', [FacultyController::class, 'show']);
 Route::get('/majors', [MajorController::class, 'index']);
 Route::get('/majors/{major}', [MajorController::class, 'show']);
+
+// Public Published Examination Results
+Route::get('/results', [ExaminationController::class, 'publicResults']);
 
 // Student Applications
 Route::middleware(['auth:sanctum', 'role:student'])->prefix('applications')->group(function () {
@@ -43,6 +69,10 @@ Route::middleware(['auth:sanctum', 'role:student'])->prefix('applications')->gro
     Route::post('/{application}/documents', [ApplicationDocumentController::class, 'store']);
     Route::get('/{application}/documents/{document}/download', [ApplicationDocumentController::class, 'download']);
     Route::delete('/{application}/documents/{document}', [ApplicationDocumentController::class, 'destroy']);
+
+    // Student Entrance Examination & Results
+    Route::get('/{application}/examination', [ExaminationController::class, 'studentExamination']);
+    Route::get('/{application}/examination-result', [ExaminationController::class, 'studentResult']);
 });
 
 // Admin & Staff Management
@@ -50,9 +80,32 @@ Route::middleware(['auth:sanctum', 'role:admin,staff'])->prefix('admin')->group(
     Route::apiResource('faculties', FacultyController::class)->only(['store', 'update', 'destroy']);
     Route::apiResource('majors', MajorController::class)->only(['store', 'update', 'destroy']);
 
+    // Officer Dashboard
+    Route::get('/dashboard', [AdminApplicationController::class, 'dashboard']);
+
+    // Officer Application Management & Admission Decisions
+    Route::get('/applications', [AdminApplicationController::class, 'index']);
+    Route::get('/applications/{application}', [AdminApplicationController::class, 'show']);
+    Route::patch('/applications/{application}/review', [AdminApplicationController::class, 'startReview']);
+    Route::patch('/applications/{application}/request-correction', [AdminApplicationController::class, 'requestCorrection']);
+    Route::patch('/applications/{application}/decision', [AdminApplicationController::class, 'decide']);
+
     // Officer Document Verification
     Route::get('/documents', [AdminDocumentVerificationController::class, 'index']);
     Route::get('/documents/{document}', [AdminDocumentVerificationController::class, 'show']);
     Route::get('/documents/{document}/download', [AdminDocumentVerificationController::class, 'download']);
     Route::patch('/documents/{document}/verify', [AdminDocumentVerificationController::class, 'verify']);
+
+    // University Announcement Broadcasts
+    Route::post('/notifications/announcements', [NotificationController::class, 'broadcastAnnouncement']);
+
+    // Entrance Examination & Results Management
+    Route::get('/examinations', [AdminExaminationController::class, 'index']);
+    Route::post('/examinations', [AdminExaminationController::class, 'store']);
+    Route::get('/examinations/{examination}', [AdminExaminationController::class, 'show']);
+    Route::put('/examinations/{examination}', [AdminExaminationController::class, 'update']);
+    Route::delete('/examinations/{examination}', [AdminExaminationController::class, 'destroy']);
+    Route::post('/examinations/{examination}/assign', [AdminExaminationController::class, 'assign']);
+    Route::put('/examination-assignments/{assignment}/scores', [AdminExaminationController::class, 'recordScores']);
+    Route::post('/examinations/{examination}/publish-results', [AdminExaminationController::class, 'publishResults']);
 });

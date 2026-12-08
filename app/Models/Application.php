@@ -107,6 +107,11 @@ class Application extends Model
         return $this->hasMany(ApplicationDocument::class)->orderBy('id');
     }
 
+    public function examinationAssignment(): HasOne
+    {
+        return $this->hasOne(ExaminationAssignment::class);
+    }
+
     public function isEditable(): bool
     {
         return in_array($this->status, self::EDITABLE_STATUSES, true);

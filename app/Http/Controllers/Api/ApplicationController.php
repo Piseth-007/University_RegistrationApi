@@ -10,6 +10,7 @@ use App\Http\Requests\Application\UpdatePersonalInfoRequest;
 use App\Http\Requests\Application\UpdateProgramSelectionRequest;
 use App\Models\Application;
 use App\Models\Major;
+use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -264,6 +265,11 @@ class ApplicationController extends Controller
         });
 
         $application->refresh()->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+
+        app(NotificationService::class)->notifyApplicationSubmitted(
+            $application,
+            $nextStatus === Application::STATUS_RESUBMITTED
+        );
 
         return response()->json([
             'message' => $nextStatus === Application::STATUS_RESUBMITTED

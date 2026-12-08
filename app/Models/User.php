@@ -29,7 +29,15 @@ class User extends Authenticatable
         'role_id',
         'faculty_id',
         'google_id',
-        'avatar'
+        'avatar',
+        'phone',
+        'current_address',
+        'province_city',
+        'district',
+        'commune',
+        'preferred_language',
+        'email_notifications',
+        'in_app_notifications',
     ];
     protected $hidden = [
         'password',
@@ -40,6 +48,8 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'email_notifications' => 'boolean',
+            'in_app_notifications' => 'boolean',
         ];
     }
 
@@ -56,5 +66,10 @@ class User extends Authenticatable
     public function applications(): HasMany
     {
         return $this->hasMany(Application::class);
+    }
+
+    public function portalNotifications(): HasMany
+    {
+        return $this->hasMany(PortalNotification::class)->latest('id');
     }
 }

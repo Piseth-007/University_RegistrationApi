@@ -1,0 +1,457 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Application\DecideApplicationRequest;
+use App\Http\Requests\Application\RequestCorrectionRequest;
+use App\Http\Requests\Application\ReviewApplicationRequest;
+use App\Models\Application;
+use App\Models\ApplicationDocument;
+use App\Models\User;
+use App\Services\NotificationService;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+class AdminApplicationController extends Controller
+{
+    public function dashboard(Request $request): JsonResponse
+    {
+        $officer = $request->user();
+        $scopedFacultyId = $this->scopedFacultyId($officer);
+
+        $appBaseQuery = Application::query();
+        if ($scopedFacultyId !== null) {
+            $appBaseQuery->where('faculty_id', $scopedFacultyId);
+        }
+
+        if ($academicYear = $request->query('academic_year')) {
+            if ($academicYear !== 'ALL') {
+                $appBaseQuery->where('academic_year', $academicYear);
+            }
+        }
+
+        $appCounts = (clone $appBaseQuery)
+            ->selectRaw('status, COUNT(*) as aggregate')
+            ->groupBy('status')
+            ->pluck('aggregate', 'status');
+
+        $applicationsSummary = [
+            'total' => (int) $appCounts->sum(),
+            'draft' => (int) ($appCounts[Application::STATUS_DRAFT] ?? 0),
+            'submitted' => (int) ($appCounts[Application::STATUS_SUBMITTED] ?? 0),
+            'under_review' => (int) ($appCounts[Application::STATUS_UNDER_REVIEW] ?? 0),
+            'need_correction' => (int) ($appCounts[Application::STATUS_NEED_CORRECTION] ?? 0),
+            'resubmitted' => (int) ($appCounts[Application::STATUS_RESUBMITTED] ?? 0),
+            'approved' => (int) ($appCounts[Application::STATUS_APPROVED] ?? 0),
+            'rejected' => (int) ($appCounts[Application::STATUS_REJECTED] ?? 0),
+            'pending_review' => (int) ($appCounts[Application::STATUS_SUBMITTED] ?? 0)
+                + (int) ($appCounts[Application::STATUS_RESUBMITTED] ?? 0),
+        ];
+
+        $docBaseQuery = ApplicationDocument::query();
+        if ($scopedFacultyId !== null) {
+            $docBaseQuery->whereHas('application', fn (Builder $q) => $q->where('faculty_id', $scopedFacultyId));
+        }
+
+        $docCounts = $docBaseQuery
+            ->selectRaw('status, COUNT(*) as aggregate')
+            ->groupBy('status')
+            ->pluck('aggregate', 'status');
+
+        $documentsSummary = [
+            'total' => (int) $docCounts->sum(),
+            'pending' => (int) ($docCounts[ApplicationDocument::STATUS_PENDING] ?? 0),
+            'verified' => (int) ($docCounts[ApplicationDocument::STATUS_VERIFIED] ?? 0),
+            'rejected' => (int) ($docCounts[ApplicationDocument::STATUS_REJECTED] ?? 0),
+            'needs_replacement' => (int) ($docCounts[ApplicationDocument::STATUS_NEEDS_REPLACEMENT] ?? 0),
+        ];
+
+        $recentApplications = (clone $appBaseQuery)
+            ->where('status', '!=', Application::STATUS_DRAFT)
+            ->with([
+                'user:id,name,email',
+                'faculty:id,name,slug',
+                'major:id,name,slug',
+                'personalInfo:id,application_id,full_name_english,full_name_khmer',
+                'reviewer:id,name',
+            ])
+            ->latest('updated_at')
+            ->latest('id')
+            ->limit(5)
+            ->get()
+            ->map(fn (Application $app) => $this->formatApplicationSummary($app))
+            ->values();
+
+        return response()->json([
+            'message' => 'Officer dashboard summary retrieved successfully.',
+            'data' => [
+                'scoped_faculty_id' => $scopedFacultyId,
+                'applications' => $applicationsSummary,
+                'documents' => $documentsSummary,
+                'recent_applications' => $recentApplications,
+            ],
+        ]);
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        $officer = $request->user();
+        $scopedFacultyId = $this->scopedFacultyId($officer);
+
+        $baseQuery = Application::query();
+        if ($scopedFacultyId !== null) {
+            $baseQuery->where('faculty_id', $scopedFacultyId);
+        }
+
+        $query = (clone $baseQuery)
+            ->with([
+                'user:id,name,email',
+                'faculty:id,name,slug',
+                'major:id,name,slug',
+                'reviewer:id,name',
+                'personalInfo',
+                'academicBackground',
+                'documents',
+            ])
+            ->latest('id');
+
+        if ($status = $request->query('status')) {
+            if ($status !== 'ALL') {
+                $query->where('status', $status);
+            }
+        }
+
+        if ($academicYear = $request->query('academic_year')) {
+            if ($academicYear !== 'ALL') {
+                $query->where('academic_year', $academicYear);
+            }
+        }
+
+        if ($scopedFacultyId === null && ($facultyParam = $request->query('faculty_id'))) {
+            if ($facultyParam !== 'ALL') {
+                if (is_numeric($facultyParam)) {
+                    $query->where('faculty_id', (int) $facultyParam);
+                } else {
+                    $query->whereHas('faculty', fn (Builder $fq) => $fq->where('slug', $facultyParam));
+                }
+            }
+        }
+
+        if ($majorParam = $request->query('major_id')) {
+            if ($majorParam !== 'ALL') {
+                if (is_numeric($majorParam)) {
+                    $query->where('major_id', (int) $majorParam);
+                } else {
+                    $query->whereHas('major', fn (Builder $mq) => $mq->where('slug', $majorParam));
+                }
+            }
+        }
+
+        if ($search = trim((string) $request->query('search', ''))) {
+            $like = '%'.strtolower($search).'%';
+            $query->where(function (Builder $q) use ($like) {
+                $q->whereRaw('LOWER(reference_number) LIKE ?', [$like])
+                    ->orWhereHas('user', function (Builder $uq) use ($like) {
+                        $uq->whereRaw('LOWER(name) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
+                    })
+                    ->orWhereHas('personalInfo', function (Builder $pq) use ($like) {
+                        $pq->whereRaw('LOWER(full_name_english) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(full_name_khmer) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(national_id_or_passport) LIKE ?', [$like]);
+                    });
+            });
+        }
+
+        $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
+        $paginator = $query->paginate($perPage);
+
+        $statusCounts = (clone $baseQuery)
+            ->selectRaw('status, COUNT(*) as aggregate')
+            ->groupBy('status')
+            ->pluck('aggregate', 'status');
+
+        $summary = [
+            'total' => (int) $statusCounts->sum(),
+            'draft' => (int) ($statusCounts[Application::STATUS_DRAFT] ?? 0),
+            'submitted' => (int) ($statusCounts[Application::STATUS_SUBMITTED] ?? 0),
+            'under_review' => (int) ($statusCounts[Application::STATUS_UNDER_REVIEW] ?? 0),
+            'need_correction' => (int) ($statusCounts[Application::STATUS_NEED_CORRECTION] ?? 0),
+            'resubmitted' => (int) ($statusCounts[Application::STATUS_RESUBMITTED] ?? 0),
+            'approved' => (int) ($statusCounts[Application::STATUS_APPROVED] ?? 0),
+            'rejected' => (int) ($statusCounts[Application::STATUS_REJECTED] ?? 0),
+        ];
+
+        $items = collect($paginator->items())
+            ->map(fn (Application $application) => $this->formatApplication($application))
+            ->values();
+
+        return response()->json([
+            'message' => 'Applications retrieved successfully.',
+            'summary' => $summary,
+            'data' => $items,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
+        ]);
+    }
+
+    public function show(Request $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureFacultyScope($request, $application)) {
+            return $denied;
+        }
+
+        $this->loadFullApplication($application);
+
+        return response()->json([
+            'message' => 'Application retrieved successfully.',
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ]);
+    }
+
+    public function startReview(ReviewApplicationRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureFacultyScope($request, $application)) {
+            return $denied;
+        }
+
+        if (! in_array($application->status, [
+            Application::STATUS_SUBMITTED,
+            Application::STATUS_RESUBMITTED,
+        ], true)) {
+            return response()->json([
+                'message' => "Cannot start review for an application with status '{$application->statusLabel()}'. Only submitted or resubmitted applications can be moved to Under Review.",
+            ], 422);
+        }
+
+        $officer = $request->user();
+        $validated = $request->validated();
+        $previousStatus = $application->status;
+
+        DB::transaction(function () use ($application, $officer, $validated, $previousStatus) {
+            $application->update([
+                'status' => Application::STATUS_UNDER_REVIEW,
+                'reviewed_by' => $officer->id,
+                'reviewed_at' => now(),
+                'officer_feedback' => $validated['officer_feedback'] ?? $application->officer_feedback,
+            ]);
+
+            $application->statusHistories()->create([
+                'from_status' => $previousStatus,
+                'to_status' => Application::STATUS_UNDER_REVIEW,
+                'activity' => 'Review started',
+                'description' => ! empty($validated['officer_feedback'])
+                    ? "Admission Officer started review: {$validated['officer_feedback']}"
+                    : 'Admission Officer started reviewing the application.',
+                'updated_by' => $officer->id,
+            ]);
+        });
+
+        $this->loadFullApplication($application->refresh());
+
+        app(NotificationService::class)->notifyApplicationUnderReview($application);
+
+        return response()->json([
+            'message' => 'Application moved to Under Review successfully.',
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ]);
+    }
+
+    public function requestCorrection(RequestCorrectionRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureFacultyScope($request, $application)) {
+            return $denied;
+        }
+
+        if (! in_array($application->status, [
+            Application::STATUS_SUBMITTED,
+            Application::STATUS_UNDER_REVIEW,
+            Application::STATUS_RESUBMITTED,
+        ], true)) {
+            return response()->json([
+                'message' => "Cannot request correction for an application with status '{$application->statusLabel()}'.",
+            ], 422);
+        }
+
+        $officer = $request->user();
+        $validated = $request->validated();
+        $previousStatus = $application->status;
+
+        DB::transaction(function () use ($application, $officer, $validated, $previousStatus) {
+            $application->update([
+                'status' => Application::STATUS_NEED_CORRECTION,
+                'reviewed_by' => $officer->id,
+                'reviewed_at' => $application->reviewed_at ?? now(),
+                'officer_feedback' => $validated['officer_feedback'] ?? $validated['correction_reason'],
+                'correction_reason' => $validated['correction_reason'],
+                'required_document_or_info' => $validated['required_document_or_info'] ?? null,
+                'correction_deadline' => $validated['correction_deadline'] ?? null,
+            ]);
+
+            $application->statusHistories()->create([
+                'from_status' => $previousStatus,
+                'to_status' => Application::STATUS_NEED_CORRECTION,
+                'activity' => 'Correction requested',
+                'description' => "Admission Officer requested corrections: {$validated['correction_reason']}",
+                'updated_by' => $officer->id,
+            ]);
+        });
+
+        $this->loadFullApplication($application->refresh());
+
+        app(NotificationService::class)->notifyCorrectionRequested($application);
+
+        return response()->json([
+            'message' => 'Correction request sent to applicant successfully.',
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ]);
+    }
+
+    public function decide(DecideApplicationRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureFacultyScope($request, $application)) {
+            return $denied;
+        }
+
+        if (! in_array($application->status, [
+            Application::STATUS_SUBMITTED,
+            Application::STATUS_UNDER_REVIEW,
+            Application::STATUS_RESUBMITTED,
+        ], true)) {
+            return response()->json([
+                'message' => "Cannot issue a final decision for an application with status '{$application->statusLabel()}'.",
+            ], 422);
+        }
+
+        $officer = $request->user();
+        $validated = $request->validated();
+        $decision = $validated['decision'];
+        $previousStatus = $application->status;
+
+        DB::transaction(function () use ($application, $officer, $validated, $decision, $previousStatus) {
+            $application->update([
+                'status' => $decision,
+                'reviewed_by' => $officer->id,
+                'reviewed_at' => $application->reviewed_at ?? now(),
+                'decided_at' => now(),
+                'officer_feedback' => $validated['officer_feedback'] ?? $application->officer_feedback,
+                'correction_reason' => null,
+                'required_document_or_info' => null,
+                'correction_deadline' => null,
+            ]);
+
+            $isApproved = $decision === Application::STATUS_APPROVED;
+
+            $application->statusHistories()->create([
+                'from_status' => $previousStatus,
+                'to_status' => $decision,
+                'activity' => $isApproved ? 'Application approved' : 'Application rejected',
+                'description' => ! empty($validated['officer_feedback'])
+                    ? $validated['officer_feedback']
+                    : ($isApproved
+                        ? 'Application has been approved by the Office of Admissions.'
+                        : 'Application has been rejected by the Office of Admissions.'),
+                'updated_by' => $officer->id,
+            ]);
+        });
+
+        $this->loadFullApplication($application->refresh());
+
+        app(NotificationService::class)->notifyAdmissionDecision($application);
+
+        $label = $decision === Application::STATUS_APPROVED ? 'approved' : 'rejected';
+
+        return response()->json([
+            'message' => "Application {$label} successfully.",
+            'data' => $this->formatApplication($application, includeTimeline: true),
+        ]);
+    }
+
+    private function scopedFacultyId(User $officer): ?int
+    {
+        $officer->loadMissing('role');
+
+        if ($officer->role?->name === 'staff' && $officer->faculty_id !== null) {
+            return (int) $officer->faculty_id;
+        }
+
+        return null;
+    }
+
+    private function ensureFacultyScope(Request $request, Application $application): ?JsonResponse
+    {
+        $scopedFacultyId = $this->scopedFacultyId($request->user());
+
+        if ($scopedFacultyId !== null && (int) $application->faculty_id !== $scopedFacultyId) {
+            return response()->json([
+                'message' => 'You are not authorized to manage applications outside your assigned faculty.',
+            ], 403);
+        }
+
+        return null;
+    }
+
+    private function loadFullApplication(Application $application): void
+    {
+        $application->load([
+            'user:id,name,email',
+            'faculty',
+            'major',
+            'reviewer:id,name',
+            'personalInfo',
+            'academicBackground',
+            'documents.verifier:id,name',
+            'statusHistories.actor:id,name',
+        ]);
+    }
+
+    private function formatApplicationSummary(Application $application): array
+    {
+        return [
+            'id' => $application->id,
+            'reference_number' => $application->reference_number,
+            'academic_year' => $application->academic_year,
+            'status' => $application->status,
+            'status_label' => $application->statusLabel(),
+            'applicant_name' => $application->personalInfo?->full_name_english
+                ?: $application->user?->name,
+            'applicant_email' => $application->user?->email,
+            'faculty' => $application->faculty,
+            'major' => $application->major,
+            'reviewer' => $application->reviewer,
+            'submitted_at' => $application->submitted_at?->toIso8601String(),
+            'updated_at' => $application->updated_at?->toIso8601String(),
+        ];
+    }
+
+    private function formatApplication(Application $application, bool $includeTimeline = false): array
+    {
+        $payload = $application->toArray();
+        $payload['status_label'] = $application->statusLabel();
+        $payload['progress'] = $application->getStepProgress();
+
+        if ($application->relationLoaded('documents')) {
+            $payload['documents'] = $application->documents->map(function (ApplicationDocument $document) {
+                $docPayload = $document->toArray();
+                $docPayload['type_label'] = $document->typeLabel();
+                $docPayload['status_label'] = $document->statusLabel();
+                $docPayload['formatted_file_size'] = $document->formattedFileSize();
+
+                return $docPayload;
+            })->values()->all();
+        }
+
+        if ($includeTimeline) {
+            $payload['timeline'] = $application->buildTimeline();
+        }
+
+        return $payload;
+    }
+}

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Document\VerifyDocumentRequest;
 use App\Models\Application;
 use App\Models\ApplicationDocument;
+use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -213,6 +214,8 @@ class AdminDocumentVerificationController extends Controller
             'verifier:id,name',
             'histories.actor:id,name',
         ]);
+
+        app(NotificationService::class)->notifyDocumentVerified($document);
 
         return response()->json([
             'message' => 'Document verification updated successfully.',
