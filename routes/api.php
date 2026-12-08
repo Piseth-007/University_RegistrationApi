@@ -1,8 +1,12 @@
 <?php
 
 use App\Http\Controllers\Api\AdminApplicationController;
+use App\Http\Controllers\Api\AdminAuditLogController;
 use App\Http\Controllers\Api\AdminDocumentVerificationController;
 use App\Http\Controllers\Api\AdminExaminationController;
+use App\Http\Controllers\Api\AdminReportController;
+use App\Http\Controllers\Api\AdminSettingController;
+use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\ApplicationController;
 use App\Http\Controllers\Api\ApplicationDocumentController;
 use App\Http\Controllers\Api\AuthController;
@@ -108,4 +112,24 @@ Route::middleware(['auth:sanctum', 'role:admin,staff'])->prefix('admin')->group(
     Route::post('/examinations/{examination}/assign', [AdminExaminationController::class, 'assign']);
     Route::put('/examination-assignments/{assignment}/scores', [AdminExaminationController::class, 'recordScores']);
     Route::post('/examinations/{examination}/publish-results', [AdminExaminationController::class, 'publishResults']);
+
+    // University Reports & Analytics
+    Route::get('/reports', [AdminReportController::class, 'index']);
+});
+
+// System Administrator Only Management
+Route::middleware(['auth:sanctum', 'role:admin'])->prefix('admin')->group(function () {
+    // Staff & Student Users Management
+    Route::get('/users', [AdminUserController::class, 'index']);
+    Route::post('/users', [AdminUserController::class, 'store']);
+    Route::get('/users/{user}', [AdminUserController::class, 'show']);
+    Route::put('/users/{user}', [AdminUserController::class, 'update']);
+    Route::delete('/users/{user}', [AdminUserController::class, 'destroy']);
+
+    // Intake & System Settings
+    Route::get('/settings', [AdminSettingController::class, 'show']);
+    Route::put('/settings', [AdminSettingController::class, 'update']);
+
+    // System Audit Logs
+    Route::get('/audit-logs', [AdminAuditLogController::class, 'index']);
 });
