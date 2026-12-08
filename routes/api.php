@@ -10,18 +10,21 @@ use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\ApplicationController;
 use App\Http\Controllers\Api\ApplicationDocumentController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\ContactInquiryController;
 use App\Http\Controllers\Api\ExaminationController;
 use App\Http\Controllers\Api\FacultyController;
 use App\Http\Controllers\Api\MajorController;
+use App\Http\Controllers\Api\NewsArticleController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\ProfileController;
+use App\Http\Controllers\Api\SupportTicketController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('auth')->group(function () {
-    Route::post('/register', [AuthController::class, 'register']);
-    Route::post('/login', [AuthController::class, 'login']);
-    Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
-    Route::post('/reset-password', [AuthController::class, 'resetPassword']);
+    Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:10,1');
+    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+    Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:10,1');
+    Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
     Route::get('google', [AuthController::class, 'redirectToGoogle']);
     Route::get('google/callback', [AuthController::class, 'handleGoogleCallback']);
 });
@@ -36,6 +39,13 @@ Route::middleware('auth:sanctum')->prefix('profile')->group(function () {
     Route::get('/', [ProfileController::class, 'show']);
     Route::put('/', [ProfileController::class, 'update']);
     Route::put('/password', [ProfileController::class, 'changePassword']);
+});
+
+// Authenticated Student Support Tickets
+Route::middleware('auth:sanctum')->prefix('support-tickets')->group(function () {
+    Route::get('/', [SupportTicketController::class, 'index']);
+    Route::post('/', [SupportTicketController::class, 'store']);
+    Route::get('/{ticket}', [SupportTicketController::class, 'show']);
 });
 
 // Authenticated Portal Notifications (Students, Staff, Admins)
@@ -55,6 +65,11 @@ Route::get('/majors/{major}', [MajorController::class, 'show']);
 
 // Public Published Examination Results
 Route::get('/results', [ExaminationController::class, 'publicResults']);
+
+// Public News & Contact Inquiry
+Route::get('/news', [NewsArticleController::class, 'index']);
+Route::get('/news/{article:slug}', [NewsArticleController::class, 'show']);
+Route::post('/contact', [ContactInquiryController::class, 'store'])->middleware('throttle:10,1');
 
 // Student Applications
 Route::middleware(['auth:sanctum', 'role:student'])->prefix('applications')->group(function () {
@@ -115,6 +130,15 @@ Route::middleware(['auth:sanctum', 'role:admin,staff'])->prefix('admin')->group(
 
     // University Reports & Analytics
     Route::get('/reports', [AdminReportController::class, 'index']);
+
+    // Contact Inquiries, Support Tickets & News CMS
+    Route::get('/contact-inquiries', [ContactInquiryController::class, 'adminIndex']);
+    Route::patch('/contact-inquiries/{inquiry}', [ContactInquiryController::class, 'adminUpdate']);
+    Route::get('/support-tickets', [SupportTicketController::class, 'adminIndex']);
+    Route::patch('/support-tickets/{ticket}', [SupportTicketController::class, 'adminReply']);
+    Route::post('/news', [NewsArticleController::class, 'store']);
+    Route::put('/news/{article}', [NewsArticleController::class, 'update']);
+    Route::delete('/news/{article}', [NewsArticleController::class, 'destroy']);
 });
 
 // System Administrator Only Management
