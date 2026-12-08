@@ -15,7 +15,7 @@ class RoleSeeder extends Seeder
         $roles =[
             ['name'=>'admin','description'=>'System administrator'],
             ['name'=>'staff','description'=>'University Staff'],
-            ['name'=> 'student','description'=>'University Studnet'],
+            ['name' => 'student', 'description' => 'University Student'],
         ];
 
         foreach($roles as $role){

@@ -57,7 +57,7 @@ class ApplicationDocumentController extends Controller
         }
 
         $file = $request->file('file');
-        $disk = 'local';
+        $disk = (string) config('filesystems.documents_disk', 'local');
         $storedPath = $file->store("applications/{$application->id}/documents", $disk);
         $oldFilePath = $existing?->file_path;
         $oldDisk = $existing?->disk ?? $disk;

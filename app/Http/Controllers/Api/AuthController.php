@@ -26,13 +26,10 @@ class AuthController extends Controller
         try {
             $validated = $request->validated();
 
-            $studentRole = Role::where('name', 'student')->first();
-
-            if (! $studentRole) {
-                return response()->json([
-                    'message' => 'Student role is not configured.',
-                ], 500);
-            }
+            $studentRole = Role::firstOrCreate(
+                ['name' => 'student'],
+                ['description' => 'University Student']
+            );
 
             $user = User::create([
                 'name' => $validated['name'],
@@ -178,19 +175,10 @@ class AuthController extends Controller
             $driver = Socialite::driver('google');
             $googleUser = $driver->stateless()->user();
 
-            $studentRole = Role::where('name', 'student')->first();
-
-            if (! $studentRole) {
-                if (! $request->expectsJson()) {
-                    return redirect()->away(
-                        $frontendCallbackUrl.'?error='.urlencode('Student role is not configured.')
-                    );
-                }
-
-                return response()->json([
-                    'message' => 'Student role is not configured.',
-                ], 500);
-            }
+            $studentRole = Role::firstOrCreate(
+                ['name' => 'student'],
+                ['description' => 'University Student']
+            );
 
             $user = User::where('google_id', $googleUser->getId())
                 ->orWhere('email', $googleUser->getEmail())
