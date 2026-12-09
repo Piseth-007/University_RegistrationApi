@@ -168,6 +168,14 @@ class AdminDocumentVerificationController extends Controller
                 'comment' => $validated['rejection_reason'] ?? $validated['review_note'] ?? null,
             ]);
 
+            if ($document->document_type === ApplicationDocument::TYPE_PAYMENT_RECEIPT && $document->application) {
+                $document->application->update([
+                    'payment_status' => $newStatus === ApplicationDocument::STATUS_VERIFIED
+                        ? Application::PAYMENT_VERIFIED
+                        : Application::PAYMENT_REJECTED,
+                ]);
+            }
+
             $shouldFlagApplication = $request->boolean('flag_application_for_correction')
                 && in_array($newStatus, [
                     ApplicationDocument::STATUS_REJECTED,

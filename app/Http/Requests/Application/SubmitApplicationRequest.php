@@ -21,6 +21,7 @@ class SubmitApplicationRequest extends FormRequest
     {
         return [
             'declaration_accepted' => ['required', 'accepted'],
+            'require_payment' => ['sometimes', 'boolean'],
         ];
     }
 

@@ -8,6 +8,8 @@ use App\Models\ExaminationAssignment;
 use App\Models\PortalNotification;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Mail;
+use Throwable;
 
 class NotificationService
 {
@@ -116,28 +118,70 @@ class NotificationService
 
     public function notifyAdmissionDecision(Application $application): void
     {
+        $application->loadMissing(['user', 'personalInfo', 'examinationAssignment.examination']);
+
         $ref = $application->reference_number;
         $isApproved = $application->status === Application::STATUS_APPROVED;
         $feedback = $application->officer_feedback;
+        $examCode = $application->exam_code;
+        $assignment = $application->examinationAssignment;
+        $exam = $assignment?->examination;
+
+        $examDetailsText = '';
+        if ($isApproved && $examCode) {
+            $examDetailsText = " Your Official Exam Code is {$examCode}.";
+            if ($exam) {
+                $room = $assignment->room_number ?: $exam->room_number;
+                $date = $exam->exam_date?->toDateString() ?? 'TBA';
+                $examDetailsText .= " Exam Schedule: {$date} ({$exam->start_time} - {$exam->end_time}) at {$exam->center_name}, {$exam->building}, {$room}, Seat {$assignment->seat_number}.";
+            }
+        }
+
+        $fullMessage = $feedback
+            ? "{$feedback}{$examDetailsText}"
+            : ($isApproved
+                ? "Your admission application ({$ref}) has been officially approved.{$examDetailsText} Present your Exam Pass & Exam Code on examination day."
+                : "Your admission application ({$ref}) has been reviewed and was not approved for this intake. Please contact the Office of Admissions if you have any questions.");
 
         PortalNotification::create([
             'user_id' => $application->user_id,
             'application_id' => $application->id,
             'category' => PortalNotification::CATEGORY_RESULTS,
             'title' => $isApproved
-                ? 'Congratulations! Your admission application has been approved.'
+                ? ($examCode
+                    ? "Application Approved — Exam Code: {$examCode}"
+                    : 'Congratulations! Your admission application has been approved.')
                 : 'Admission decision update for your application.',
             'short_description' => $isApproved
-                ? "Application {$ref} has been officially approved by the Office of Admissions."
+                ? ($examCode
+                    ? "Application {$ref} approved. Your Exam Code is {$examCode}."
+                    : "Application {$ref} has been officially approved by the Office of Admissions.")
                 : "Application {$ref} was not approved for this intake.",
-            'full_message' => $feedback
-                ?: ($isApproved
-                    ? "Your admission application ({$ref}) has been officially approved. Please check your portal for next steps and examination or enrollment details."
-                    : "Your admission application ({$ref}) has been reviewed and was not approved for this intake. Please contact the Office of Admissions if you have any questions."),
+            'full_message' => $fullMessage,
             'sender_office' => 'Office of Admissions & Academic Records',
-            'action_label' => 'View Application Status',
-            'action_route' => '/application-status',
+            'action_label' => $isApproved ? 'View Exam Code & Pass' : 'View Application Status',
+            'action_route' => '/apply',
         ]);
+
+        $recipientEmail = $application->personalInfo?->email ?: $application->user?->email;
+        if ($isApproved && $recipientEmail) {
+            try {
+                $studentName = $application->personalInfo?->full_name_english
+                    ?: $application->user?->name
+                    ?: 'Applicant';
+                Mail::raw(
+                    "Dear {$studentName},\n\n{$fullMessage}\n\nOffice of Admissions",
+                    function ($message) use ($recipientEmail, $ref, $examCode) {
+                        $subject = $examCode
+                            ? "Application Approved ({$ref}) — Exam Code {$examCode}"
+                            : "Application Approved ({$ref})";
+                        $message->to($recipientEmail)->subject($subject);
+                    }
+                );
+            } catch (Throwable) {
+                // Best-effort email delivery (logged via MAIL_MAILER=log in local dev)
+            }
+        }
     }
 
     public function notifyDocumentVerified(ApplicationDocument $document): void

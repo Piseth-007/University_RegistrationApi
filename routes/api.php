@@ -80,6 +80,7 @@ Route::middleware(['auth:sanctum', 'role:student'])->prefix('applications')->gro
     Route::put('/{application}/personal-info', [ApplicationController::class, 'updatePersonalInfo']);
     Route::put('/{application}/academic-background', [ApplicationController::class, 'updateAcademicBackground']);
     Route::put('/{application}/program', [ApplicationController::class, 'updateProgram']);
+    Route::put('/{application}/payment', [ApplicationController::class, 'updatePayment']);
     Route::post('/{application}/submit', [ApplicationController::class, 'submit']);
     Route::get('/{application}/status', [ApplicationController::class, 'status']);
 

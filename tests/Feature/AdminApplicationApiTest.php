@@ -350,4 +350,72 @@ class AdminApplicationApiTest extends TestCase
             ->assertJsonPath('data.scoped_faculty_id', null)
             ->assertJsonPath('data.applications.total', 2);
     }
+
+    public function test_payment_submission_and_approval_auto_generates_exam_code_and_schedule(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+
+        $student = $this->createUser($this->studentRole, 'applicant@example.com', name: 'Sokha Applicant');
+        $officer = $this->createUser($this->staffRole, 'staff@example.com', $this->scienceFaculty->id);
+
+        $app = $this->makeApplication(
+            $student,
+            $this->scienceFaculty,
+            $this->csMajor,
+            Application::STATUS_DRAFT,
+            '2026-2027',
+            'Sokha Applicant'
+        );
+
+        Sanctum::actingAs($student);
+
+        // Upload KHQR payment slip
+        $this->post("/api/v1/applications/{$app->id}/documents", [
+            'document_type' => ApplicationDocument::TYPE_PAYMENT_RECEIPT,
+            'file' => \Illuminate\Http\UploadedFile::fake()->create('khqr_slip.jpg', 250, 'image/jpeg'),
+        ], ['Accept' => 'application/json'])->assertCreated();
+
+        // Save payment transaction reference
+        $this->putJson("/api/v1/applications/{$app->id}/payment", [
+            'payment_method' => 'aba_khqr',
+            'payment_reference' => 'ABA-948271635',
+            'payment_amount' => 15.00,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.payment_status', 'submitted')
+            ->assertJsonPath('data.payment_reference', 'ABA-948271635')
+            ->assertJsonPath('data.progress.payment_completed', true);
+
+        // Mark submitted so officer can approve
+        $app->update([
+            'status' => Application::STATUS_SUBMITTED,
+            'submitted_at' => now(),
+            'declaration_accepted' => true,
+        ]);
+
+        // Officer approves -> auto-generates exam_code, verifies payment, and assigns exam schedule
+        Sanctum::actingAs($officer);
+        $decisionRes = $this->patchJson("/api/v1/admin/applications/{$app->id}/decision", [
+            'decision' => Application::STATUS_APPROVED,
+            'officer_feedback' => 'Payment and documents verified.',
+        ]);
+
+        $decisionRes
+            ->assertOk()
+            ->assertJsonPath('data.status', 'approved')
+            ->assertJsonPath('data.payment_status', 'verified');
+
+        $examCode = $decisionRes->json('data.exam_code');
+        $this->assertNotEmpty($examCode);
+        $this->assertStringStartsWith('EX-2026-', $examCode);
+
+        // Student fetches their Exam Pass & Exam Code
+        Sanctum::actingAs($student);
+        $this->getJson("/api/v1/applications/{$app->id}/examination")
+            ->assertOk()
+            ->assertJsonPath('data.scheduled', true)
+            ->assertJsonPath('data.exam_code', $examCode)
+            ->assertJsonPath('data.admission_card.exam_code', $examCode)
+            ->assertJsonPath('data.schedule.seat_number', 'S-001');
+    }
 }

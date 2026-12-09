@@ -34,7 +34,11 @@ class SupportTicketController extends Controller
             'category' => ['required', 'string', 'max:100'],
             'subject' => ['required', 'string', 'max:255'],
             'message' => ['required', 'string', 'max:5000'],
-            'application_id' => ['nullable', 'integer', 'exists:applications,id'],
+            'application_id' => [
+                'nullable',
+                'integer',
+                'exists:applications,id'
+                ],
         ]);
 
         $user = $request->user();
@@ -77,7 +81,11 @@ class SupportTicketController extends Controller
     public function adminIndex(Request $request): JsonResponse
     {
         $query = SupportTicket::query()
-            ->with(['user:id,name,email', 'application:id,reference_number', 'responder:id,name'])
+            ->with([
+                'user:id,name,email',
+                'application:id,reference_number',
+                'responder:id,name'
+                ])
             ->latest('id');
 
         if ($status = $request->query('status')) {

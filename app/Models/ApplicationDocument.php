@@ -17,6 +17,7 @@ class ApplicationDocument extends Model
     public const TYPE_HIGH_SCHOOL_CERTIFICATE = 'high_school_certificate';
     public const TYPE_HIGH_SCHOOL_EXAM_RESULT = 'high_school_exam_result';
     public const TYPE_BIRTH_CERTIFICATE = 'birth_certificate';
+    public const TYPE_PAYMENT_RECEIPT = 'payment_receipt';
     public const TYPE_OTHER = 'other';
 
     public const REQUIRED_TYPES = [
@@ -34,12 +35,22 @@ class ApplicationDocument extends Model
         self::TYPE_BIRTH_CERTIFICATE,
     ];
 
+    public const SINGLETON_TYPES = [
+        self::TYPE_PORTRAIT_PHOTO,
+        self::TYPE_NATIONAL_ID,
+        self::TYPE_HIGH_SCHOOL_CERTIFICATE,
+        self::TYPE_HIGH_SCHOOL_EXAM_RESULT,
+        self::TYPE_BIRTH_CERTIFICATE,
+        self::TYPE_PAYMENT_RECEIPT,
+    ];
+
     public const ALL_TYPES = [
         self::TYPE_PORTRAIT_PHOTO,
         self::TYPE_NATIONAL_ID,
         self::TYPE_HIGH_SCHOOL_CERTIFICATE,
         self::TYPE_HIGH_SCHOOL_EXAM_RESULT,
         self::TYPE_BIRTH_CERTIFICATE,
+        self::TYPE_PAYMENT_RECEIPT,
         self::TYPE_OTHER,
     ];
 
@@ -163,6 +174,13 @@ class ApplicationDocument extends Model
             self::TYPE_BIRTH_CERTIFICATE => [
                 'document_type' => self::TYPE_BIRTH_CERTIFICATE,
                 'title' => 'Birth Certificate',
+                'required' => false,
+                'accepted_mimes' => ['pdf', 'jpg', 'jpeg', 'png'],
+                'max_size_kb' => 5120,
+            ],
+            self::TYPE_PAYMENT_RECEIPT => [
+                'document_type' => self::TYPE_PAYMENT_RECEIPT,
+                'title' => 'Application Fee Payment Slip',
                 'required' => false,
                 'accepted_mimes' => ['pdf', 'jpg', 'jpeg', 'png'],
                 'max_size_kb' => 5120,

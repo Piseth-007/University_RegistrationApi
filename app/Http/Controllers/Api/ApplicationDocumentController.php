@@ -39,7 +39,7 @@ class ApplicationDocumentController extends Controller
         }
 
         $documentType = $request->validated('document_type');
-        $isStandardSlot = in_array($documentType, ApplicationDocument::STANDARD_TYPES, true);
+        $isStandardSlot = in_array($documentType, ApplicationDocument::SINGLETON_TYPES, true);
 
         $existing = $isStandardSlot
             ? $application->documents()->where('document_type', $documentType)->first()
@@ -102,6 +102,13 @@ class ApplicationDocumentController extends Controller
                 'actor_id' => $request->user()->id,
                 'comment' => $comment,
             ]);
+
+            if ($documentType === ApplicationDocument::TYPE_PAYMENT_RECEIPT && $application->payment_reference) {
+                $application->update([
+                    'payment_status' => Application::PAYMENT_SUBMITTED,
+                    'payment_submitted_at' => $application->payment_submitted_at ?? now(),
+                ]);
+            }
 
             return $doc;
         });

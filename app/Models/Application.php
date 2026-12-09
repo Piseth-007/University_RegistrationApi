@@ -36,15 +36,26 @@ class Application extends Model
         self::STATUS_NEED_CORRECTION,
     ];
 
+    public const PAYMENT_UNPAID = 'unpaid';
+    public const PAYMENT_SUBMITTED = 'submitted';
+    public const PAYMENT_VERIFIED = 'verified';
+    public const PAYMENT_REJECTED = 'rejected';
+
     protected $fillable = [
         'user_id',
         'reference_number',
+        'exam_code',
         'academic_year',
         'status',
         'faculty_id',
         'major_id',
         'degree_level',
         'study_mode',
+        'payment_method',
+        'payment_reference',
+        'payment_amount',
+        'payment_status',
+        'payment_submitted_at',
         'declaration_accepted',
         'submitted_at',
         'reviewed_by',
@@ -60,6 +71,8 @@ class Application extends Model
     {
         return [
             'declaration_accepted' => 'boolean',
+            'payment_amount' => 'float',
+            'payment_submitted_at' => 'datetime',
             'submitted_at' => 'datetime',
             'reviewed_at' => 'datetime',
             'decided_at' => 'datetime',
@@ -144,6 +157,29 @@ class Application extends Model
         return $this->uploadedRequiredDocumentTypesCount() >= count(ApplicationDocument::REQUIRED_TYPES);
     }
 
+    public function hasValidPaymentReceipt(): bool
+    {
+        $documents = $this->relationLoaded('documents')
+            ? $this->documents
+            : $this->documents()->get();
+
+        return $documents
+            ->where('document_type', ApplicationDocument::TYPE_PAYMENT_RECEIPT)
+            ->whereNotIn('status', [
+                ApplicationDocument::STATUS_REJECTED,
+                ApplicationDocument::STATUS_NEEDS_REPLACEMENT,
+            ])
+            ->isNotEmpty();
+    }
+
+    public function isPaymentCompleted(): bool
+    {
+        return ! blank($this->payment_method)
+            && ! blank($this->payment_reference)
+            && $this->payment_status !== self::PAYMENT_REJECTED
+            && $this->hasValidPaymentReceipt();
+    }
+
     public function getStepProgress(): array
     {
         $personalComplete = $this->personalInfo?->isComplete() ?? false;
@@ -152,6 +188,7 @@ class Application extends Model
         $requiredDocsTotal = count(ApplicationDocument::REQUIRED_TYPES);
         $uploadedRequiredDocs = $this->uploadedRequiredDocumentTypesCount();
         $documentsComplete = $uploadedRequiredDocs >= $requiredDocsTotal;
+        $paymentComplete = $this->isPaymentCompleted();
         $submitted = $this->status !== self::STATUS_DRAFT;
 
         $completedSteps = (int) $personalComplete
@@ -165,6 +202,8 @@ class Application extends Model
             'academic_background_completed' => $academicComplete,
             'program_selection_completed' => $programComplete,
             'documents_completed' => $documentsComplete,
+            'payment_completed' => $paymentComplete,
+            'payment_receipt_uploaded' => $this->hasValidPaymentReceipt(),
             'uploaded_required_documents_count' => $uploadedRequiredDocs,
             'required_documents_count' => $requiredDocsTotal,
             'submitted' => $submitted,
@@ -295,5 +334,30 @@ class Application extends Model
         $year = (int) now()->year;
 
         return sprintf('%d-%d', $year, $year + 1);
+    }
+
+    public static function generateExamCode(?string $academicYear = null): string
+    {
+        $yearPrefix = $academicYear
+            ? substr(preg_replace('/\D/', '', $academicYear) ?: (string) now()->year, 0, 4)
+            : (string) now()->year;
+        $prefix = "EX-{$yearPrefix}-";
+
+        $latest = static::query()
+            ->where('exam_code', 'like', "{$prefix}%")
+            ->orderByDesc('exam_code')
+            ->value('exam_code');
+
+        $nextNumber = 1;
+        if ($latest && preg_match('/(\d+)$/', $latest, $matches)) {
+            $nextNumber = ((int) $matches[1]) + 1;
+        }
+
+        do {
+            $candidate = sprintf('%s%05d', $prefix, $nextNumber);
+            $nextNumber++;
+        } while (static::query()->where('exam_code', $candidate)->exists());
+
+        return $candidate;
     }
 }

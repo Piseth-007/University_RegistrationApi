@@ -6,9 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Application\StoreApplicationRequest;
 use App\Http\Requests\Application\SubmitApplicationRequest;
 use App\Http\Requests\Application\UpdateAcademicBackgroundRequest;
+use App\Http\Requests\Application\UpdatePaymentRequest;
 use App\Http\Requests\Application\UpdatePersonalInfoRequest;
 use App\Http\Requests\Application\UpdateProgramSelectionRequest;
 use App\Models\Application;
+use App\Models\ApplicationDocument;
 use App\Models\Major;
 use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
@@ -40,7 +42,7 @@ class ApplicationController extends Controller
         $existing = $user->applications()
             ->where('academic_year', $academicYear)
             ->where('status', '!=', Application::STATUS_REJECTED)
-            ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name'])
+            ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name'])
             ->first();
 
         if ($existing) {
@@ -73,7 +75,7 @@ class ApplicationController extends Controller
             return $application;
         });
 
-        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name']);
 
         return response()->json([
             'message' => 'Application draft created successfully.',
@@ -85,7 +87,7 @@ class ApplicationController extends Controller
     {
         $application = $request->user()
             ->applications()
-            ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name'])
+            ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name'])
             ->latest('id')
             ->first();
 
@@ -107,7 +109,7 @@ class ApplicationController extends Controller
             return $denied;
         }
 
-        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name']);
 
         return response()->json([
             'message' => 'Application retrieved successfully.',
@@ -189,10 +191,38 @@ class ApplicationController extends Controller
             'study_mode' => $validated['study_mode'] ?? $major->study_mode,
         ]);
 
-        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground']);
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents']);
 
         return response()->json([
             'message' => 'Faculty and major selection saved successfully.',
+            'data' => $this->formatApplication($application),
+        ]);
+    }
+
+    public function updatePayment(UpdatePaymentRequest $request, Application $application): JsonResponse
+    {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        if ($locked = $this->ensureEditable($application)) {
+            return $locked;
+        }
+
+        $validated = $request->validated();
+
+        $application->update([
+            'payment_method' => $validated['payment_method'],
+            'payment_reference' => trim($validated['payment_reference']),
+            'payment_amount' => $validated['payment_amount'] ?? ($application->payment_amount ?: 15.00),
+            'payment_status' => Application::PAYMENT_SUBMITTED,
+            'payment_submitted_at' => now(),
+        ]);
+
+        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents']);
+
+        return response()->json([
+            'message' => 'Application fee payment details saved successfully.',
             'data' => $this->formatApplication($application),
         ]);
     }
@@ -222,6 +252,9 @@ class ApplicationController extends Controller
         }
         if (! $progress['documents_completed']) {
             $missingSections['documents'] = ['All required supporting documents must be uploaded before submitting.'];
+        }
+        if ($request->boolean('require_payment') && ! $progress['payment_completed']) {
+            $missingSections['payment'] = ['Please complete the application fee payment and upload your payment slip.'];
         }
 
         if (! empty($missingSections)) {
@@ -264,7 +297,7 @@ class ApplicationController extends Controller
             ]);
         });
 
-        $application->refresh()->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'statusHistories.actor:id,name']);
+        $application->refresh()->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name']);
 
         app(NotificationService::class)->notifyApplicationSubmitted(
             $application,
@@ -355,6 +388,20 @@ class ApplicationController extends Controller
         $payload = $application->toArray();
         $payload['status_label'] = $application->statusLabel();
         $payload['progress'] = $application->getStepProgress();
+
+        if ($application->relationLoaded('documents')) {
+            $receipt = $application->documents
+                ->firstWhere('document_type', ApplicationDocument::TYPE_PAYMENT_RECEIPT);
+            $payload['payment_receipt'] = $receipt ? [
+                'id' => $receipt->id,
+                'original_name' => $receipt->original_name,
+                'status' => $receipt->status,
+                'status_label' => $receipt->statusLabel(),
+                'formatted_file_size' => $receipt->formattedFileSize(),
+                'rejection_reason' => $receipt->rejection_reason,
+                'uploaded_at' => $receipt->uploaded_at ?? $receipt->created_at?->toIso8601String(),
+            ] : null;
+        }
 
         if ($includeTimeline) {
             $payload['timeline'] = $application->buildTimeline();

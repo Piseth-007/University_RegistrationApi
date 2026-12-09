@@ -8,6 +8,8 @@ use App\Http\Requests\Application\RequestCorrectionRequest;
 use App\Http\Requests\Application\ReviewApplicationRequest;
 use App\Models\Application;
 use App\Models\ApplicationDocument;
+use App\Models\Examination;
+use App\Models\ExaminationAssignment;
 use App\Models\User;
 use App\Services\NotificationService;
 use Illuminate\Database\Eloquent\Builder;
@@ -115,6 +117,7 @@ class AdminApplicationController extends Controller
                 'personalInfo',
                 'academicBackground',
                 'documents',
+                'examinationAssignment.examination',
             ])
             ->latest('id');
 
@@ -335,8 +338,12 @@ class AdminApplicationController extends Controller
         $decision = $validated['decision'];
         $previousStatus = $application->status;
 
-        DB::transaction(function () use ($application, $officer, $validated, $decision, $previousStatus) {
-            $application->update([
+        $generatedAssignment = null;
+
+        DB::transaction(function () use ($application, $officer, $validated, $decision, $previousStatus, &$generatedAssignment) {
+            $isApproved = $decision === Application::STATUS_APPROVED;
+
+            $updatePayload = [
                 'status' => $decision,
                 'reviewed_by' => $officer->id,
                 'reviewed_at' => $application->reviewed_at ?? now(),
@@ -345,18 +352,45 @@ class AdminApplicationController extends Controller
                 'correction_reason' => null,
                 'required_document_or_info' => null,
                 'correction_deadline' => null,
-            ]);
+            ];
 
-            $isApproved = $decision === Application::STATUS_APPROVED;
+            if ($isApproved) {
+                if (blank($application->exam_code)) {
+                    $updatePayload['exam_code'] = Application::generateExamCode($application->academic_year);
+                }
+                if ($application->payment_status === Application::PAYMENT_SUBMITTED) {
+                    $updatePayload['payment_status'] = Application::PAYMENT_VERIFIED;
+                }
+            }
+
+            $application->update($updatePayload);
+
+            if ($isApproved) {
+                $application->documents()
+                    ->where('document_type', ApplicationDocument::TYPE_PAYMENT_RECEIPT)
+                    ->where('status', ApplicationDocument::STATUS_PENDING)
+                    ->update([
+                        'status' => ApplicationDocument::STATUS_VERIFIED,
+                        'verified_by' => $officer->id,
+                        'verified_at' => now(),
+                    ]);
+
+                $generatedAssignment = $this->ensureExaminationAssigned($application, $officer);
+            }
+
+            $examNote = '';
+            if ($isApproved && $application->exam_code) {
+                $examNote = " Exam Code issued: {$application->exam_code}.";
+            }
 
             $application->statusHistories()->create([
                 'from_status' => $previousStatus,
                 'to_status' => $decision,
-                'activity' => $isApproved ? 'Application approved' : 'Application rejected',
+                'activity' => $isApproved ? 'Application approved & Exam Code issued' : 'Application rejected',
                 'description' => ! empty($validated['officer_feedback'])
-                    ? $validated['officer_feedback']
+                    ? $validated['officer_feedback'].$examNote
                     : ($isApproved
-                        ? 'Application has been approved by the Office of Admissions.'
+                        ? "Application has been approved by the Office of Admissions.{$examNote}"
                         : 'Application has been rejected by the Office of Admissions.'),
                 'updated_by' => $officer->id,
             ]);
@@ -365,6 +399,9 @@ class AdminApplicationController extends Controller
         $this->loadFullApplication($application->refresh());
 
         app(NotificationService::class)->notifyAdmissionDecision($application);
+        if ($generatedAssignment) {
+            app(NotificationService::class)->notifyExaminationScheduled($generatedAssignment);
+        }
 
         $label = $decision === Application::STATUS_APPROVED ? 'approved' : 'rejected';
 
@@ -408,8 +445,72 @@ class AdminApplicationController extends Controller
             'personalInfo',
             'academicBackground',
             'documents.verifier:id,name',
+            'examinationAssignment.examination',
             'statusHistories.actor:id,name',
         ]);
+    }
+
+    private function ensureExaminationAssigned(Application $application, User $officer): ?ExaminationAssignment
+    {
+        $existing = $application->examinationAssignment()->with('examination')->first();
+        if ($existing) {
+            return null;
+        }
+
+        $examination = Examination::query()
+            ->where('academic_year', $application->academic_year)
+            ->where('status', Examination::STATUS_SCHEDULED)
+            ->where(function (Builder $q) use ($application) {
+                if ($application->faculty_id !== null) {
+                    $q->where('faculty_id', $application->faculty_id)
+                        ->orWhereNull('faculty_id');
+                } else {
+                    $q->whereNull('faculty_id');
+                }
+            })
+            ->orderByRaw('CASE WHEN faculty_id IS NOT NULL THEN 0 ELSE 1 END')
+            ->orderBy('exam_date')
+            ->first();
+
+        if (! $examination) {
+            $facultyName = $application->faculty()->value('name');
+            $examTitle = $facultyName
+                ? "{$facultyName} Entrance Examination ({$application->academic_year})"
+                : "University Entrance Examination ({$application->academic_year})";
+
+            $examination = Examination::create([
+                'academic_year' => $application->academic_year,
+                'faculty_id' => $application->faculty_id,
+                'major_id' => null,
+                'name' => $examTitle,
+                'exam_date' => now()->addDays(14)->toDateString(),
+                'start_time' => '08:00 AM',
+                'end_time' => '11:00 AM',
+                'session_name' => 'Morning Session (Session A)',
+                'center_name' => 'Main Campus Examination Center',
+                'building' => 'Building A',
+                'room_number' => 'Room A-201',
+                'center_address' => 'Russian Federation Blvd, Phnom Penh',
+                'status' => Examination::STATUS_SCHEDULED,
+                'created_by' => $officer->id,
+            ]);
+        }
+
+        $nextSeatIndex = ExaminationAssignment::query()
+            ->where('examination_id', $examination->id)
+            ->count() + 1;
+        $seatNumber = sprintf('S-%03d', $nextSeatIndex);
+
+        $assignment = ExaminationAssignment::create([
+            'examination_id' => $examination->id,
+            'application_id' => $application->id,
+            'seat_number' => $seatNumber,
+            'room_number' => $examination->room_number,
+            'attendance_status' => ExaminationAssignment::ATTENDANCE_ASSIGNED,
+            'result_status' => ExaminationAssignment::RESULT_PENDING,
+        ]);
+
+        return $assignment->load(['examination', 'application']);
     }
 
     private function formatApplicationSummary(Application $application): array

@@ -137,6 +137,7 @@ class ExaminationController extends Controller
                     'scheduled' => false,
                     'status' => 'not_yet_scheduled',
                     'status_label' => 'Not Yet Scheduled',
+                    'exam_code' => $application->exam_code,
                     'application_reference_number' => $application->reference_number,
                     'schedule' => null,
                     'admission_card' => null,
@@ -155,6 +156,7 @@ class ExaminationController extends Controller
                 'status' => $exam->status,
                 'status_label' => $exam->statusLabel(),
                 'attendance_status' => $assignment->attendance_status,
+                'exam_code' => $application->exam_code,
                 'application_reference_number' => $application->reference_number,
                 'schedule' => [
                     'examination_id' => $exam->id,
@@ -173,6 +175,7 @@ class ExaminationController extends Controller
                 'admission_card' => [
                     'student_name' => $studentName,
                     'student_name_khmer' => $application->personalInfo?->full_name_khmer,
+                    'exam_code' => $application->exam_code,
                     'application_reference_number' => $application->reference_number,
                     'examination_center' => $exam->center_name,
                     'exam_date' => $exam->exam_date?->toDateString(),
