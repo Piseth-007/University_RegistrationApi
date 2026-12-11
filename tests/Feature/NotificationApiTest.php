@@ -219,10 +219,11 @@ class NotificationApiTest extends TestCase
 
         $this->getJson('/api/v1/notifications')
             ->assertOk()
-            ->assertJsonPath('summary.total', 3)
-            ->assertJsonPath('summary.unread_count', 3)
+            ->assertJsonPath('summary.total', 4)
+            ->assertJsonPath('summary.unread_count', 4)
             ->assertJsonPath('summary.by_category.admission', 1)
             ->assertJsonPath('summary.by_category.documents', 1)
+            ->assertJsonPath('summary.by_category.examination', 1)
             ->assertJsonPath('summary.by_category.results', 1);
     }
 

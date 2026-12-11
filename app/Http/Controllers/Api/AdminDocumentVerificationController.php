@@ -268,7 +268,7 @@ class AdminDocumentVerificationController extends Controller
     private function ensureFacultyScope(Request $request, ApplicationDocument $document): ?JsonResponse
     {
         $scopedFacultyId = $this->scopedFacultyId($request->user());
-        $document->loadMissing('application:id,faculty_id');
+        $document->loadMissing('application');
 
         if ($scopedFacultyId !== null && (int) ($document->application?->faculty_id ?? 0) !== $scopedFacultyId) {
             return response()->json([

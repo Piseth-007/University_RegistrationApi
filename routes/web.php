@@ -4,7 +4,10 @@ use App\Http\Controllers\Api\AuthController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
-    return view('welcome');
+    return response()->json([
+        'status' => 'ok',
+        'service' => 'University Registration System API',
+    ]);
 });
 
 Route::get('/api/auth/google/callback', [AuthController::class, 'handleGoogleCallback']);
