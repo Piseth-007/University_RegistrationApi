@@ -72,4 +72,16 @@ class User extends Authenticatable
     {
         return $this->hasMany(PortalNotification::class)->latest('id');
     }
+
+    public function toArray(): array
+    {
+        $array = parent::toArray();
+
+        if (! empty($array['avatar']) && is_string($array['avatar']) && str_starts_with($array['avatar'], 'avatars/')) {
+            $version = $this->updated_at?->timestamp ?? time();
+            $array['avatar'] = url("/api/v1/avatars/{$this->id}?v={$version}");
+        }
+
+        return $array;
+    }
 }

@@ -38,8 +38,12 @@ Route::middleware('auth:sanctum')->prefix('auth')->group(function () {
 Route::middleware('auth:sanctum')->prefix('profile')->group(function () {
     Route::get('/', [ProfileController::class, 'show']);
     Route::put('/', [ProfileController::class, 'update']);
+    Route::post('/avatar', [ProfileController::class, 'uploadAvatar']);
     Route::put('/password', [ProfileController::class, 'changePassword']);
 });
+
+// Publicly accessible user avatar image stream
+Route::get('/avatars/{user}', [ProfileController::class, 'showAvatar']);
 
 // Authenticated Student Support Tickets
 Route::middleware('auth:sanctum')->prefix('support-tickets')->group(function () {

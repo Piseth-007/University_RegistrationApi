@@ -8,13 +8,17 @@ use App\Http\Requests\Application\RequestCorrectionRequest;
 use App\Http\Requests\Application\ReviewApplicationRequest;
 use App\Models\Application;
 use App\Models\ApplicationDocument;
+use App\Models\ApplicationStatusHistory;
 use App\Models\Examination;
 use App\Models\ExaminationAssignment;
+use App\Models\PortalNotification;
+use App\Models\SupportTicket;
 use App\Models\User;
 use App\Services\NotificationService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 class AdminApplicationController extends Controller
@@ -86,10 +90,89 @@ class AdminApplicationController extends Controller
             ])
             ->latest('updated_at')
             ->latest('id')
-            ->limit(5)
+            ->limit(10)
             ->get()
             ->map(fn (Application $app) => $this->formatApplicationSummary($app))
             ->values();
+
+        // Real 6-month submission trend (DB-agnostic)
+        $sixMonthsStart = Carbon::now()->startOfMonth()->subMonths(5);
+        $monthlyRaw = (clone $appBaseQuery)
+            ->where(function (Builder $q) use ($sixMonthsStart) {
+                $q->where('submitted_at', '>=', $sixMonthsStart)
+                    ->orWhere(function (Builder $q2) use ($sixMonthsStart) {
+                        $q2->whereNull('submitted_at')->where('created_at', '>=', $sixMonthsStart);
+                    });
+            })
+            ->get(['submitted_at', 'created_at']);
+
+        $monthlyCounts = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $monthDate = Carbon::now()->startOfMonth()->subMonths($i);
+            $monthlyCounts[$monthDate->format('Y-m')] = [
+                'month' => $monthDate->format('M'),
+                'year_month' => $monthDate->format('Y-m'),
+                'count' => 0,
+            ];
+        }
+        foreach ($monthlyRaw as $row) {
+            $dt = $row->submitted_at ?? $row->created_at;
+            if ($dt) {
+                $key = Carbon::parse($dt)->format('Y-m');
+                if (isset($monthlyCounts[$key])) {
+                    $monthlyCounts[$key]['count']++;
+                }
+            }
+        }
+
+        // Real major breakdown within scope
+        $majorBreakdown = (clone $appBaseQuery)
+            ->with('major:id,name')
+            ->selectRaw('major_id, COUNT(*) as aggregate')
+            ->groupBy('major_id')
+            ->orderByDesc('aggregate')
+            ->limit(8)
+            ->get()
+            ->map(fn ($row) => [
+                'major_id' => $row->major_id,
+                'major_name' => $row->major?->name ?? 'Unassigned',
+                'count' => (int) $row->aggregate,
+            ])
+            ->values();
+
+        // Real recent review/status activity log
+        $recentActivities = ApplicationStatusHistory::query()
+            ->whereHas('application', function (Builder $q) use ($scopedFacultyId) {
+                $q->where('status', '!=', Application::STATUS_DRAFT);
+                if ($scopedFacultyId !== null) {
+                    $q->where('faculty_id', $scopedFacultyId);
+                }
+            })
+            ->with([
+                'application:id,reference_number',
+                'actor:id,name',
+            ])
+            ->latest('id')
+            ->limit(8)
+            ->get()
+            ->map(fn (ApplicationStatusHistory $history) => [
+                'id' => $history->id,
+                'activity' => $history->activity,
+                'description' => $history->description,
+                'reference_number' => $history->application?->reference_number,
+                'actor_name' => $history->actor?->name ?? 'System',
+                'created_at' => $history->created_at?->toISOString(),
+            ])
+            ->values();
+
+        $openSupportTickets = SupportTicket::query()
+            ->whereIn('status', ['open', 'in_progress'])
+            ->count();
+
+        $unreadNotifications = PortalNotification::query()
+            ->where('user_id', $officer->id)
+            ->whereNull('read_at')
+            ->count();
 
         return response()->json([
             'message' => 'Officer dashboard summary retrieved successfully.',
@@ -98,6 +181,11 @@ class AdminApplicationController extends Controller
                 'applications' => $applicationsSummary,
                 'documents' => $documentsSummary,
                 'recent_applications' => $recentApplications,
+                'monthly_submissions' => array_values($monthlyCounts),
+                'major_breakdown' => $majorBreakdown,
+                'recent_activities' => $recentActivities,
+                'open_support_tickets' => $openSupportTickets,
+                'unread_notifications' => $unreadNotifications,
             ],
         ]);
     }
@@ -123,12 +211,23 @@ class AdminApplicationController extends Controller
                 'academicBackground',
                 'documents',
                 'examinationAssignment.examination',
-            ])
-            ->latest('id');
+            ]);
+
+        if ($request->query('sort') === 'oldest') {
+            $query->oldest('id');
+        } else {
+            $query->latest('id');
+        }
 
         if ($status = $request->query('status')) {
             if ($status !== 'ALL') {
                 $query->where('status', $status);
+            }
+        }
+
+        if ($paymentStatus = $request->query('payment_status')) {
+            if ($paymentStatus !== 'ALL') {
+                $query->where('payment_status', $paymentStatus);
             }
         }
 

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Document\VerifyDocumentRequest;
 use App\Models\Application;
 use App\Models\ApplicationDocument;
+use App\Models\User;
 use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -17,10 +18,19 @@ class AdminDocumentVerificationController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = ApplicationDocument::query()
-            ->whereHas('application', fn ($q) => $q->where('status', '!=', Application::STATUS_DRAFT))
+        $scopedFacultyId = $this->scopedFacultyId($request->user());
+
+        $baseQuery = ApplicationDocument::query()
+            ->whereHas('application', function ($q) use ($scopedFacultyId) {
+                $q->where('status', '!=', Application::STATUS_DRAFT);
+                if ($scopedFacultyId !== null) {
+                    $q->where('faculty_id', $scopedFacultyId);
+                }
+            });
+
+        $query = (clone $baseQuery)
             ->with([
-                'application:id,user_id,reference_number,academic_year,status,faculty_id,major_id',
+                'application:id,user_id,reference_number,academic_year,status,faculty_id,major_id,payment_status,payment_amount,payment_method,payment_reference',
                 'application.user:id,name,email',
                 'application.personalInfo:id,application_id,full_name_english,full_name_khmer',
                 'application.faculty:id,name,slug',
@@ -45,7 +55,7 @@ class AdminDocumentVerificationController extends Controller
             $query->where('application_id', (int) $applicationId);
         }
 
-        if ($facultyParam = $request->query('faculty_id')) {
+        if ($scopedFacultyId === null && ($facultyParam = $request->query('faculty_id'))) {
             if ($facultyParam !== 'ALL') {
                 $query->whereHas('application', function ($appQuery) use ($facultyParam) {
                     if (is_numeric($facultyParam)) {
@@ -77,8 +87,7 @@ class AdminDocumentVerificationController extends Controller
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
         $paginator = $query->paginate($perPage);
 
-        $statusCounts = ApplicationDocument::query()
-            ->whereHas('application', fn ($q) => $q->where('status', '!=', Application::STATUS_DRAFT))
+        $statusCounts = (clone $baseQuery)
             ->selectRaw('status, COUNT(*) as aggregate')
             ->groupBy('status')
             ->pluck('aggregate', 'status');
@@ -108,10 +117,14 @@ class AdminDocumentVerificationController extends Controller
         ]);
     }
 
-    public function show(ApplicationDocument $document): JsonResponse
+    public function show(Request $request, ApplicationDocument $document): JsonResponse
     {
+        if ($denied = $this->ensureFacultyScope($request, $document)) {
+            return $denied;
+        }
+
         $document->load([
-            'application:id,user_id,reference_number,academic_year,status,faculty_id,major_id',
+            'application:id,user_id,reference_number,academic_year,status,faculty_id,major_id,payment_status,payment_amount,payment_method,payment_reference',
             'application.user:id,name,email',
             'application.personalInfo:id,application_id,full_name_english,full_name_khmer',
             'application.faculty:id,name,slug',
@@ -126,8 +139,12 @@ class AdminDocumentVerificationController extends Controller
         ]);
     }
 
-    public function download(ApplicationDocument $document): StreamedResponse|JsonResponse
+    public function download(Request $request, ApplicationDocument $document): StreamedResponse|JsonResponse
     {
+        if ($denied = $this->ensureFacultyScope($request, $document)) {
+            return $denied;
+        }
+
         if (! Storage::disk($document->disk)->exists($document->file_path)) {
             return response()->json([
                 'message' => 'The document file could not be found in storage.',
@@ -139,6 +156,10 @@ class AdminDocumentVerificationController extends Controller
 
     public function verify(VerifyDocumentRequest $request, ApplicationDocument $document): JsonResponse
     {
+        if ($denied = $this->ensureFacultyScope($request, $document)) {
+            return $denied;
+        }
+
         $validated = $request->validated();
         $newStatus = $validated['status'];
         $previousStatus = $document->status;
@@ -216,7 +237,7 @@ class AdminDocumentVerificationController extends Controller
         });
 
         $document->refresh()->load([
-            'application:id,user_id,reference_number,academic_year,status,faculty_id,major_id',
+            'application:id,user_id,reference_number,academic_year,status,faculty_id,major_id,payment_status,payment_amount,payment_method,payment_reference',
             'application.user:id,name,email',
             'application.personalInfo:id,application_id,full_name_english,full_name_khmer',
             'application.faculty:id,name,slug',
@@ -231,6 +252,31 @@ class AdminDocumentVerificationController extends Controller
             'message' => 'Document verification updated successfully.',
             'data' => $this->formatDocument($document),
         ]);
+    }
+
+    private function scopedFacultyId(User $officer): ?int
+    {
+        $officer->loadMissing('role');
+
+        if ($officer->role?->name === 'staff' && $officer->faculty_id !== null) {
+            return (int) $officer->faculty_id;
+        }
+
+        return null;
+    }
+
+    private function ensureFacultyScope(Request $request, ApplicationDocument $document): ?JsonResponse
+    {
+        $scopedFacultyId = $this->scopedFacultyId($request->user());
+        $document->loadMissing('application:id,faculty_id');
+
+        if ($scopedFacultyId !== null && (int) ($document->application?->faculty_id ?? 0) !== $scopedFacultyId) {
+            return response()->json([
+                'message' => 'You are not authorized to access documents outside your assigned faculty.',
+            ], 403);
+        }
+
+        return null;
     }
 
     private function formatDocument(ApplicationDocument $document): array

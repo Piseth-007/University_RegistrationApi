@@ -9,6 +9,9 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ProfileController extends Controller
 {
@@ -31,6 +34,52 @@ class ProfileController extends Controller
         return response()->json([
             'message' => 'Profile updated successfully.',
             'data' => $this->formatProfile($user),
+        ]);
+    }
+
+    public function uploadAvatar(Request $request): JsonResponse
+    {
+        $request->validate([
+            'avatar' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+        ]);
+
+        $user = $request->user();
+        $disk = config('filesystems.default', 'local');
+        $file = $request->file('avatar');
+        $extension = $file->getClientOriginalExtension() ?: 'jpg';
+        $filename = 'user_'.$user->id.'_'.Str::random(12).'.'.$extension;
+        $storedPath = $file->storeAs('avatars', $filename, $disk);
+
+        // Clean up previous locally-stored avatar if present
+        if ($user->avatar && str_starts_with($user->avatar, 'avatars/')) {
+            Storage::disk($disk)->delete($user->avatar);
+        }
+
+        $avatarUrl = url("/api/v1/avatars/{$user->id}?v=".time());
+        $user->update([
+            'avatar' => $storedPath,
+        ]);
+
+        $user->refresh()->load(['role', 'faculty:id,slug,name,short_name']);
+        $profile = $this->formatProfile($user);
+        $profile['avatar'] = $avatarUrl;
+
+        return response()->json([
+            'message' => 'Profile photo uploaded successfully.',
+            'data' => $profile,
+        ]);
+    }
+
+    public function showAvatar(User $user): StreamedResponse|JsonResponse
+    {
+        $disk = config('filesystems.default', 'local');
+
+        if (! $user->avatar || ! str_starts_with($user->avatar, 'avatars/') || ! Storage::disk($disk)->exists($user->avatar)) {
+            return response()->json(['message' => 'Avatar not found.'], 404);
+        }
+
+        return Storage::disk($disk)->response($user->avatar, basename($user->avatar), [
+            'Cache-Control' => 'public, max-age=86400',
         ]);
     }
 
@@ -86,11 +135,16 @@ class ProfileController extends Controller
             }
         }
 
+        $avatarUrl = $user->avatar;
+        if ($avatarUrl && str_starts_with($avatarUrl, 'avatars/')) {
+            $avatarUrl = url("/api/v1/avatars/{$user->id}?v=".($user->updated_at?->timestamp ?? time()));
+        }
+
         return [
             'id' => $user->id,
             'name' => $user->name,
             'email' => $user->email,
-            'avatar' => $user->avatar,
+            'avatar' => $avatarUrl,
             'role' => $user->role,
             'faculty' => $user->faculty,
             'contact_info' => [
