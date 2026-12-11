@@ -24,7 +24,8 @@ class AdminApplicationController extends Controller
         $officer = $request->user();
         $scopedFacultyId = $this->scopedFacultyId($officer);
 
-        $appBaseQuery = Application::query();
+        $appBaseQuery = Application::query()
+            ->where('status', '!=', Application::STATUS_DRAFT);
         if ($scopedFacultyId !== null) {
             $appBaseQuery->where('faculty_id', $scopedFacultyId);
         }
@@ -53,10 +54,13 @@ class AdminApplicationController extends Controller
                 + (int) ($appCounts[Application::STATUS_RESUBMITTED] ?? 0),
         ];
 
-        $docBaseQuery = ApplicationDocument::query();
-        if ($scopedFacultyId !== null) {
-            $docBaseQuery->whereHas('application', fn (Builder $q) => $q->where('faculty_id', $scopedFacultyId));
-        }
+        $docBaseQuery = ApplicationDocument::query()
+            ->whereHas('application', function (Builder $q) use ($scopedFacultyId) {
+                $q->where('status', '!=', Application::STATUS_DRAFT);
+                if ($scopedFacultyId !== null) {
+                    $q->where('faculty_id', $scopedFacultyId);
+                }
+            });
 
         $docCounts = $docBaseQuery
             ->selectRaw('status, COUNT(*) as aggregate')
@@ -103,7 +107,8 @@ class AdminApplicationController extends Controller
         $officer = $request->user();
         $scopedFacultyId = $this->scopedFacultyId($officer);
 
-        $baseQuery = Application::query();
+        $baseQuery = Application::query()
+            ->where('status', '!=', Application::STATUS_DRAFT);
         if ($scopedFacultyId !== null) {
             $baseQuery->where('faculty_id', $scopedFacultyId);
         }
@@ -164,7 +169,7 @@ class AdminApplicationController extends Controller
                     ->orWhereHas('personalInfo', function (Builder $pq) use ($like) {
                         $pq->whereRaw('LOWER(full_name_english) LIKE ?', [$like])
                             ->orWhereRaw('LOWER(full_name_khmer) LIKE ?', [$like])
-                            ->orWhereRaw('LOWER(national_id_or_passport) LIKE ?', [$like]);
+                            ->orWhereRaw('LOWER(phone) LIKE ?', [$like]);
                     });
             });
         }
@@ -207,6 +212,12 @@ class AdminApplicationController extends Controller
 
     public function show(Request $request, Application $application): JsonResponse
     {
+        if ($application->status === Application::STATUS_DRAFT) {
+            return response()->json([
+                'message' => 'Application has not been submitted yet.',
+            ], 404);
+        }
+
         if ($denied = $this->ensureFacultyScope($request, $application)) {
             return $denied;
         }

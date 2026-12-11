@@ -24,15 +24,12 @@ class ApplicationDocument extends Model
         self::TYPE_PORTRAIT_PHOTO,
         self::TYPE_NATIONAL_ID,
         self::TYPE_HIGH_SCHOOL_CERTIFICATE,
-        self::TYPE_HIGH_SCHOOL_EXAM_RESULT,
     ];
 
     public const STANDARD_TYPES = [
         self::TYPE_PORTRAIT_PHOTO,
         self::TYPE_NATIONAL_ID,
         self::TYPE_HIGH_SCHOOL_CERTIFICATE,
-        self::TYPE_HIGH_SCHOOL_EXAM_RESULT,
-        self::TYPE_BIRTH_CERTIFICATE,
     ];
 
     public const SINGLETON_TYPES = [
@@ -145,21 +142,21 @@ class ApplicationDocument extends Model
         return [
             self::TYPE_PORTRAIT_PHOTO => [
                 'document_type' => self::TYPE_PORTRAIT_PHOTO,
-                'title' => 'Student Portrait Photo',
+                'title' => 'Student Photo (4x6)',
                 'required' => true,
                 'accepted_mimes' => ['jpg', 'jpeg', 'png'],
                 'max_size_kb' => 2048,
             ],
             self::TYPE_NATIONAL_ID => [
                 'document_type' => self::TYPE_NATIONAL_ID,
-                'title' => 'National ID Card',
+                'title' => 'National ID Card or Passport',
                 'required' => true,
                 'accepted_mimes' => ['pdf', 'jpg', 'jpeg', 'png'],
                 'max_size_kb' => 5120,
             ],
             self::TYPE_HIGH_SCHOOL_CERTIFICATE => [
                 'document_type' => self::TYPE_HIGH_SCHOOL_CERTIFICATE,
-                'title' => 'High School Certificate',
+                'title' => 'BacII Certificate',
                 'required' => true,
                 'accepted_mimes' => ['pdf', 'jpg', 'jpeg', 'png'],
                 'max_size_kb' => 5120,
@@ -167,7 +164,7 @@ class ApplicationDocument extends Model
             self::TYPE_HIGH_SCHOOL_EXAM_RESULT => [
                 'document_type' => self::TYPE_HIGH_SCHOOL_EXAM_RESULT,
                 'title' => 'High School Examination Result',
-                'required' => true,
+                'required' => false,
                 'accepted_mimes' => ['pdf', 'jpg', 'jpeg', 'png'],
                 'max_size_kb' => 5120,
             ],

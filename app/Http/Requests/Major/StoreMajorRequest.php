@@ -2,10 +2,12 @@
 
 namespace App\Http\Requests\Major;
 
+use App\Models\Major;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Validation\Rule;
 
 class StoreMajorRequest extends FormRequest
 {
@@ -24,20 +26,10 @@ class StoreMajorRequest extends FormRequest
             'slug' => ['nullable', 'string', 'max:255', 'unique:majors,slug'],
             'name' => ['required', 'string', 'max:255'],
             'degree_level' => ['required', 'string', 'max:255'],
-            'study_mode' => ['required', 'string', 'max:255'],
-            'duration' => ['nullable', 'string', 'max:255'],
-            'degree_awarded' => ['nullable', 'string', 'max:255'],
-            'summary' => ['nullable', 'string'],
-            'introduction' => ['nullable', 'string'],
-            'learning_objectives' => ['nullable', 'array'],
-            'learning_objectives.*' => ['string'],
-            'curriculum' => ['nullable', 'array'],
-            'curriculum.*.stage' => ['required_with:curriculum', 'string'],
-            'curriculum.*.focus' => ['required_with:curriculum', 'string'],
+            'study_modes' => ['required', 'array', 'min:1'],
+            'study_modes.*' => ['required', 'string', Rule::in(Major::STUDY_MODE_OPTIONS)],
             'admission_requirements' => ['nullable', 'array'],
             'admission_requirements.*' => ['string'],
-            'career_opportunities' => ['nullable', 'array'],
-            'career_opportunities.*' => ['string'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }

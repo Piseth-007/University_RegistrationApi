@@ -51,6 +51,17 @@ class UpdateProgramSelectionRequest extends FormRequest
                 if ($faculty && $major && (int) $major->faculty_id !== (int) $faculty->id) {
                     $validator->errors()->add('major_id', 'The selected major does not belong to the selected faculty.');
                 }
+
+                $requestedStudyMode = trim((string) $this->input('study_mode', ''));
+                if ($major && $requestedStudyMode !== '') {
+                    $availableModes = $major->availableStudyModes();
+                    if ($availableModes !== [] && $major->findMatchingStudyMode($requestedStudyMode) === null) {
+                        $validator->errors()->add(
+                            'study_mode',
+                            'The selected study mode is not available for the selected major.'
+                        );
+                    }
+                }
             },
         ];
     }

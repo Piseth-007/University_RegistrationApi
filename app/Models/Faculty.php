@@ -15,7 +15,6 @@ class Faculty extends Model
         'name',
         'short_name',
         'description',
-        'image',
         'is_active',
     ];
 

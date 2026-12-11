@@ -18,6 +18,7 @@ class AdminDocumentVerificationController extends Controller
     public function index(Request $request): JsonResponse
     {
         $query = ApplicationDocument::query()
+            ->whereHas('application', fn ($q) => $q->where('status', '!=', Application::STATUS_DRAFT))
             ->with([
                 'application:id,user_id,reference_number,academic_year,status,faculty_id,major_id',
                 'application.user:id,name,email',
@@ -77,6 +78,7 @@ class AdminDocumentVerificationController extends Controller
         $paginator = $query->paginate($perPage);
 
         $statusCounts = ApplicationDocument::query()
+            ->whereHas('application', fn ($q) => $q->where('status', '!=', Application::STATUS_DRAFT))
             ->selectRaw('status, COUNT(*) as aggregate')
             ->groupBy('status')
             ->pluck('aggregate', 'status');

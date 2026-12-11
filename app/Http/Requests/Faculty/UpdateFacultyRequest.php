@@ -27,7 +27,6 @@ class UpdateFacultyRequest extends FormRequest
             'name' => ['sometimes', 'required', 'string', 'max:255'],
             'short_name' => ['sometimes', 'required', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
-            'image' => ['nullable', 'string', 'max:255'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }

@@ -17,7 +17,6 @@ return new class extends Migration
             $table->string('name');
             $table->string('short_name');
             $table->text('description')->nullable();
-            $table->string('image')->nullable();
             $table->boolean('is_active')->default(true);
             $table->timestamps();
         });

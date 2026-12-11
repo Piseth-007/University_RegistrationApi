@@ -13,28 +13,20 @@ class ApplicationAcademicBackground extends Model
     protected $fillable = [
         'application_id',
         'high_school_name_khmer',
-        'high_school_name_english',
-        'province_city',
-        'district_khan',
-        'school_type',
-        'graduation_year',
-        'examination_status',
-        'examination_year',
-        'examination_center',
-        'candidate_number',
-        'total_examination_score',
-        'grade_result',
-        'highest_education_level',
-        'previous_institution',
-        'additional_qualifications',
+        'high_school_graduation_year',
+        'high_school_province_city',
+        'secondary_school_name',
+        'secondary_school_graduation_year',
+        'secondary_school_province_city',
+        'primary_school_name',
+        'primary_school_graduation_year',
+        'primary_school_province_city',
+        'bacll_grade',
+        'bacll_year',
+        'examination_place',
+        'examination_date',
+        'certificate_number',
     ];
-
-    protected function casts(): array
-    {
-        return [
-            'total_examination_score' => 'decimal:2',
-        ];
-    }
 
     public function application(): BelongsTo
     {
@@ -44,25 +36,17 @@ class ApplicationAcademicBackground extends Model
     public function isComplete(): bool
     {
         $requiredFields = [
-            'high_school_name_english',
-            'province_city',
-            'school_type',
-            'graduation_year',
-            'examination_status',
-            'highest_education_level',
+            'high_school_name_khmer',
+            'high_school_graduation_year',
+            'high_school_province_city',
+            'bacll_grade',
+            'bacll_year',
+            'examination_place',
         ];
 
         foreach ($requiredFields as $field) {
             if (blank($this->{$field})) {
                 return false;
-            }
-        }
-
-        if ($this->examination_status === 'Passed') {
-            foreach (['examination_year', 'grade_result'] as $examField) {
-                if (blank($this->{$examField})) {
-                    return false;
-                }
             }
         }
 

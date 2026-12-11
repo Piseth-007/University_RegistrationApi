@@ -44,7 +44,7 @@ class AdminApplicationApiTest extends TestCase
             'slug' => 'computer-science',
             'name' => 'Computer Science',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
+            'study_modes' => ['Morning'],
             'is_active' => true,
         ]);
 
@@ -60,7 +60,7 @@ class AdminApplicationApiTest extends TestCase
             'slug' => 'information-technology-engineering',
             'name' => 'Information Technology Engineering',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
+            'study_modes' => ['Morning'],
             'is_active' => true,
         ]);
     }
@@ -91,7 +91,7 @@ class AdminApplicationApiTest extends TestCase
             'faculty_id' => $faculty->id,
             'major_id' => $major->id,
             'degree_level' => $major->degree_level,
-            'study_mode' => $major->study_mode,
+            'study_mode' => $major->availableStudyModes()[0] ?? 'Morning',
             'declaration_accepted' => $status !== Application::STATUS_DRAFT,
             'submitted_at' => $status !== Application::STATUS_DRAFT ? now() : null,
         ]);
@@ -99,7 +99,7 @@ class AdminApplicationApiTest extends TestCase
         $application->personalInfo()->create([
             'full_name_english' => $fullNameEnglish ?? $student->name,
             'email' => $student->email,
-            'national_id_or_passport' => 'ID-'.$application->id,
+            'phone' => '+855 12 000 '.$application->id,
         ]);
 
         return $application;
@@ -417,5 +417,88 @@ class AdminApplicationApiTest extends TestCase
             ->assertJsonPath('data.exam_code', $examCode)
             ->assertJsonPath('data.admission_card.exam_code', $examCode)
             ->assertJsonPath('data.schedule.seat_number', 'S-001');
+    }
+
+    public function test_draft_applications_and_their_documents_are_hidden_from_admin_endpoints(): void
+    {
+        $admin = $this->createUser($this->adminRole, 'admin@example.com');
+        $draftStudent = $this->createUser($this->studentRole, 'draft@example.com', name: 'Draft Student');
+        $submittedStudent = $this->createUser($this->studentRole, 'submitted@example.com', name: 'Submitted Student');
+
+        $draftApp = $this->makeApplication(
+            $draftStudent,
+            $this->scienceFaculty,
+            $this->csMajor,
+            Application::STATUS_DRAFT,
+            '2026-2027',
+            'Draft Student'
+        );
+
+        $submittedApp = $this->makeApplication(
+            $submittedStudent,
+            $this->scienceFaculty,
+            $this->csMajor,
+            Application::STATUS_SUBMITTED,
+            '2026-2027',
+            'Submitted Student'
+        );
+
+        ApplicationDocument::create([
+            'application_id' => $draftApp->id,
+            'document_type' => ApplicationDocument::TYPE_PORTRAIT_PHOTO,
+            'original_name' => 'draft_photo.jpg',
+            'file_path' => 'applications/draft/photo.jpg',
+            'disk' => 'local',
+            'mime_type' => 'image/jpeg',
+            'file_size' => 1024,
+            'status' => ApplicationDocument::STATUS_PENDING,
+            'uploaded_at' => now(),
+        ]);
+
+        ApplicationDocument::create([
+            'application_id' => $submittedApp->id,
+            'document_type' => ApplicationDocument::TYPE_PORTRAIT_PHOTO,
+            'original_name' => 'submitted_photo.jpg',
+            'file_path' => 'applications/submitted/photo.jpg',
+            'disk' => 'local',
+            'mime_type' => 'image/jpeg',
+            'file_size' => 1024,
+            'status' => ApplicationDocument::STATUS_PENDING,
+            'uploaded_at' => now(),
+        ]);
+
+        Sanctum::actingAs($admin);
+
+        // Applications index excludes drafts
+        $this->getJson('/api/v1/admin/applications')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $submittedApp->id)
+            ->assertJsonPath('summary.total', 1)
+            ->assertJsonPath('summary.draft', 0);
+
+        // Direct show on a draft returns 404
+        $this->getJson("/api/v1/admin/applications/{$draftApp->id}")
+            ->assertNotFound();
+
+        // Dashboard excludes drafts and draft documents
+        $this->getJson('/api/v1/admin/dashboard')
+            ->assertOk()
+            ->assertJsonPath('data.applications.total', 1)
+            ->assertJsonPath('data.applications.draft', 0)
+            ->assertJsonPath('data.documents.total', 1)
+            ->assertJsonCount(1, 'data.recent_applications');
+
+        // Document verification excludes documents on draft applications
+        $this->getJson('/api/v1/admin/documents')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('summary.total', 1);
+
+        // Reports exclude draft applications
+        $this->getJson('/api/v1/admin/reports?academic_year=2026-2027')
+            ->assertOk()
+            ->assertJsonPath('data.overview.total_applications', 1)
+            ->assertJsonPath('data.overview.draft', 0);
     }
 }

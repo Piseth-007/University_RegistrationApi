@@ -18,7 +18,6 @@ class ApplicationPersonalInfo extends Model
         'date_of_birth',
         'nationality',
         'place_of_birth',
-        'national_id_or_passport',
         'email',
         'phone',
         'current_address',
@@ -30,7 +29,6 @@ class ApplicationPersonalInfo extends Model
         'father_occupation',
         'mother_full_name',
         'mother_occupation',
-        'emergency_contact_name',
         'emergency_contact_phone',
     ];
 
@@ -55,13 +53,11 @@ class ApplicationPersonalInfo extends Model
             'date_of_birth',
             'nationality',
             'place_of_birth',
-            'national_id_or_passport',
             'email',
             'phone',
             'current_address',
             'province_city',
             'district_khan',
-            'emergency_contact_name',
             'emergency_contact_phone',
         ];
 

@@ -30,7 +30,6 @@ class UpdatePersonalInfoRequest extends FormRequest
             'date_of_birth' => [$required, 'date', 'before:today'],
             'nationality' => [$required, 'string', 'max:100'],
             'place_of_birth' => [$required, 'string', 'max:255'],
-            'national_id_or_passport' => [$required, 'string', 'max:100'],
             'email' => [$required, 'email', 'max:255'],
             'phone' => [$required, 'string', 'max:50'],
             'current_address' => [$required, 'string', 'max:1000'],
@@ -42,7 +41,6 @@ class UpdatePersonalInfoRequest extends FormRequest
             'father_occupation' => ['nullable', 'string', 'max:255'],
             'mother_full_name' => ['nullable', 'string', 'max:255'],
             'mother_occupation' => ['nullable', 'string', 'max:255'],
-            'emergency_contact_name' => [$required, 'string', 'max:255'],
             'emergency_contact_phone' => [$required, 'string', 'max:50'],
         ];
     }

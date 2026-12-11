@@ -17,24 +17,25 @@ return new class extends Migration
 
             // High School Information
             $table->string('high_school_name_khmer')->nullable();
-            $table->string('high_school_name_english')->nullable();
-            $table->string('province_city', 150)->nullable();
-            $table->string('district_khan', 150)->nullable();
-            $table->string('school_type', 50)->nullable();
-            $table->string('graduation_year', 20)->nullable();
+            $table->string('high_school_graduation_year', 20)->nullable();
+            $table->string('high_school_province_city', 150)->nullable();
 
-            // High School Examination (BacII)
-            $table->string('examination_status', 50)->nullable();
-            $table->string('examination_year', 20)->nullable();
-            $table->string('examination_center')->nullable();
-            $table->string('candidate_number', 100)->nullable();
-            $table->decimal('total_examination_score', 6, 2)->nullable();
-            $table->string('grade_result', 50)->nullable();
+            // Secondary School Information
+            $table->string('secondary_school_name')->nullable();
+            $table->string('secondary_school_graduation_year', 20)->nullable();
+            $table->string('secondary_school_province_city', 150)->nullable();
 
-            // Previous Education
-            $table->string('highest_education_level')->nullable();
-            $table->string('previous_institution')->nullable();
-            $table->text('additional_qualifications')->nullable();
+            // Primary School Information
+            $table->string('primary_school_name')->nullable();
+            $table->string('primary_school_graduation_year', 20)->nullable();
+            $table->string('primary_school_province_city', 150)->nullable();
+
+            // BacII Information
+            $table->string('bacll_grade', 10)->nullable();
+            $table->string('bacll_year', 10)->nullable();
+            $table->string('examination_place', 150)->nullable();
+            $table->string('examination_date')->nullable();
+            $table->string('certificate_number')->nullable();
 
             $table->timestamps();
         });

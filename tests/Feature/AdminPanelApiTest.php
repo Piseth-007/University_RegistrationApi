@@ -43,7 +43,7 @@ class AdminPanelApiTest extends TestCase
             'slug' => 'computer-science',
             'name' => 'Computer Science',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
+            'study_modes' => ['Morning'],
             'is_active' => true,
         ]);
 
@@ -59,7 +59,7 @@ class AdminPanelApiTest extends TestCase
             'slug' => 'ite',
             'name' => 'Information Technology Engineering',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
+            'study_modes' => ['Morning'],
             'is_active' => true,
         ]);
     }

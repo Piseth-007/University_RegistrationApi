@@ -24,7 +24,6 @@ class StoreFacultyRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'short_name' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
-            'image' => ['nullable', 'string', 'max:255'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }

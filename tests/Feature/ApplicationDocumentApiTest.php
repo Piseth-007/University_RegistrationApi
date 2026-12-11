@@ -61,7 +61,7 @@ class ApplicationDocumentApiTest extends TestCase
             'slug' => 'computer-science-'.uniqid(),
             'name' => 'Computer Science',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
+            'study_modes' => ['Morning'],
             'is_active' => true,
         ]);
 
@@ -73,7 +73,7 @@ class ApplicationDocumentApiTest extends TestCase
             'faculty_id' => $faculty->id,
             'major_id' => $major->id,
             'degree_level' => $major->degree_level,
-            'study_mode' => $major->study_mode,
+            'study_mode' => $major->availableStudyModes()[0] ?? 'Morning',
         ]);
     }
 
@@ -88,7 +88,7 @@ class ApplicationDocumentApiTest extends TestCase
         // Initial slots all missing
         $this->getJson("/api/v1/applications/{$application->id}/documents")
             ->assertOk()
-            ->assertJsonCount(5, 'data.slots')
+            ->assertJsonCount(3, 'data.slots')
             ->assertJsonPath('data.progress.documents_completed', false)
             ->assertJsonPath('data.progress.uploaded_required_documents_count', 0);
 

@@ -183,12 +183,16 @@ class ApplicationController extends Controller
 
         $validated = $request->validated();
         $major = Major::findOrFail($validated['major_id']);
+        $availableModes = $major->availableStudyModes();
+        $resolvedStudyMode = ! empty($validated['study_mode'])
+            ? ($major->findMatchingStudyMode($validated['study_mode']) ?? $validated['study_mode'])
+            : ($availableModes[0] ?? 'Morning');
 
         $application->update([
             'faculty_id' => $validated['faculty_id'],
             'major_id' => $major->id,
             'degree_level' => $validated['degree_level'] ?? $major->degree_level,
-            'study_mode' => $validated['study_mode'] ?? $major->study_mode,
+            'study_mode' => $resolvedStudyMode,
         ]);
 
         $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents']);

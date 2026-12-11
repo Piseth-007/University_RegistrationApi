@@ -21,7 +21,6 @@ class FacultyController extends Controller
         'name',
         'short_name',
         'description',
-        'image',
         'is_active',
     ];
 

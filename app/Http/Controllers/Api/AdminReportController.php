@@ -25,7 +25,8 @@ class AdminReportController extends Controller
         $academicYear = $request->query('academic_year');
         $applyYear = $academicYear && $academicYear !== 'ALL';
 
-        $appQuery = Application::query();
+        $appQuery = Application::query()
+            ->where('status', '!=', Application::STATUS_DRAFT);
         if ($scopedFacultyId !== null) {
             $appQuery->where('faculty_id', $scopedFacultyId);
         }

@@ -45,7 +45,7 @@ class NotificationApiTest extends TestCase
             'slug' => 'computer-science',
             'name' => 'Computer Science',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
+            'study_modes' => ['Morning'],
             'is_active' => true,
         ]);
 
@@ -61,7 +61,7 @@ class NotificationApiTest extends TestCase
             'slug' => 'information-technology-engineering',
             'name' => 'Information Technology Engineering',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
+            'study_modes' => ['Morning'],
             'is_active' => true,
         ]);
     }
@@ -90,7 +90,7 @@ class NotificationApiTest extends TestCase
             'faculty_id' => $faculty->id,
             'major_id' => $major->id,
             'degree_level' => $major->degree_level,
-            'study_mode' => $major->study_mode,
+            'study_mode' => $major->availableStudyModes()[0] ?? 'Morning',
             'declaration_accepted' => $status !== Application::STATUS_DRAFT,
             'submitted_at' => $status !== Application::STATUS_DRAFT ? now() : null,
         ]);

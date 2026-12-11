@@ -21,12 +21,11 @@ return new class extends Migration
             $table->string('gender', 20)->nullable();
             $table->date('date_of_birth')->nullable();
             $table->string('nationality', 100)->nullable();
-            $table->string('place_of_birth')->nullable();
-            $table->string('national_id_or_passport', 100)->nullable();
 
             // Contact Information
-            $table->string('email')->nullable();
             $table->string('phone', 50)->nullable();
+            $table->string('email')->nullable();
+            $table->string('place_of_birth')->nullable();
             $table->text('current_address')->nullable();
             $table->string('province_city', 150)->nullable();
             $table->string('district_khan', 150)->nullable();
@@ -38,7 +37,6 @@ return new class extends Migration
             $table->string('father_occupation')->nullable();
             $table->string('mother_full_name')->nullable();
             $table->string('mother_occupation')->nullable();
-            $table->string('emergency_contact_name')->nullable();
             $table->string('emergency_contact_phone', 50)->nullable();
 
             $table->timestamps();

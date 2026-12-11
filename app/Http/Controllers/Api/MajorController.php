@@ -21,10 +21,7 @@ class MajorController extends Controller
         'slug',
         'name',
         'degree_level',
-        'study_mode',
-        'duration',
-        'degree_awarded',
-        'summary',
+        'study_modes',
         'is_active',
     ];
 
@@ -34,15 +31,8 @@ class MajorController extends Controller
         'slug',
         'name',
         'degree_level',
-        'study_mode',
-        'duration',
-        'degree_awarded',
-        'summary',
-        'introduction',
-        'learning_objectives',
-        'curriculum',
+        'study_modes',
         'admission_requirements',
-        'career_opportunities',
         'is_active',
     ];
 
@@ -104,13 +94,12 @@ class MajorController extends Controller
         }
 
         if ($studyMode && $studyMode !== 'ALL') {
-            $query->where('study_mode', $studyMode);
+            $query->whereJsonContains('study_modes', $studyMode);
         }
 
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('summary', 'ilike', "%{$search}%")
                     ->orWhereHas('faculty', fn ($fq) => $fq->where('name', 'ilike', "%{$search}%"));
             });
         }
@@ -156,6 +145,8 @@ class MajorController extends Controller
             $validated['slug'] = Str::slug($validated['name']);
         }
 
+        $validated['study_modes'] = Major::normalizeStudyModes($validated['study_modes'] ?? null);
+
         $major = Major::create($validated)->load('faculty:id,slug,name,short_name');
         Cache::forget(self::CACHE_KEY_ACTIVE);
         Cache::forget('catalog:faculties:active');
@@ -170,7 +161,13 @@ class MajorController extends Controller
     public function update(UpdateMajorRequest $request, Major $major): JsonResponse
     {
         $oldFacultyId = $major->faculty_id;
-        $major->update($request->validated());
+        $validated = $request->validated();
+
+        if (array_key_exists('study_modes', $validated)) {
+            $validated['study_modes'] = Major::normalizeStudyModes($validated['study_modes']);
+        }
+
+        $major->update($validated);
         Cache::forget(self::CACHE_KEY_ACTIVE);
         Cache::forget("catalog:major:{$major->id}");
         Cache::forget('catalog:faculties:active');

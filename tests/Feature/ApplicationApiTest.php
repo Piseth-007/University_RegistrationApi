@@ -64,9 +64,7 @@ class ApplicationApiTest extends TestCase
             'slug' => 'computer-science-'.uniqid(),
             'name' => 'Computer Science',
             'degree_level' => "Bachelor's",
-            'study_mode' => 'Full-time',
-            'duration' => '4 Years',
-            'degree_awarded' => 'Bachelor of Science',
+            'study_modes' => ['Morning'],
             'is_active' => $majorActive,
         ]);
 
@@ -82,7 +80,6 @@ class ApplicationApiTest extends TestCase
             'date_of_birth' => '2008-08-15',
             'nationality' => 'Cambodian',
             'place_of_birth' => 'Phnom Penh',
-            'national_id_or_passport' => '0102030405',
             'email' => 'sokha@example.com',
             'phone' => '+855 12 345 678',
             'current_address' => 'House 42B, Street 271',
@@ -94,7 +91,6 @@ class ApplicationApiTest extends TestCase
             'father_occupation' => 'Engineer',
             'mother_full_name' => 'Sok Maly',
             'mother_occupation' => 'Teacher',
-            'emergency_contact_name' => 'Chan Dara',
             'emergency_contact_phone' => '+855 12 999 888',
         ];
     }
@@ -103,20 +99,19 @@ class ApplicationApiTest extends TestCase
     {
         return [
             'high_school_name_khmer' => 'វិទ្យាល័យព្រះស៊ីសុវត្ថិ',
-            'high_school_name_english' => 'Preah Sisowath High School',
-            'province_city' => 'Phnom Penh Capital',
-            'district_khan' => 'Khan Daun Penh',
-            'school_type' => 'Public',
-            'graduation_year' => '2026',
-            'examination_status' => 'Passed',
-            'examination_year' => '2026',
-            'examination_center' => 'Preah Sisowath Center',
-            'candidate_number' => '120489',
-            'total_examination_score' => 428.50,
-            'grade_result' => 'Grade A',
-            'highest_education_level' => 'High School Diploma (BacII)',
-            'previous_institution' => 'Preah Sisowath High School',
-            'additional_qualifications' => 'National Math Olympiad Finalist',
+            'high_school_graduation_year' => '2026',
+            'high_school_province_city' => 'Phnom Penh Capital',
+            'secondary_school_name' => 'អនុវិទ្យាល័យព្រះស៊ីសុវត្ថិ',
+            'secondary_school_graduation_year' => '2023',
+            'secondary_school_province_city' => 'Phnom Penh Capital',
+            'primary_school_name' => 'សាលាបឋមសិក្សាព្រះនរោត្តម',
+            'primary_school_graduation_year' => '2020',
+            'primary_school_province_city' => 'Phnom Penh Capital',
+            'bacll_grade' => 'Grade A',
+            'bacll_year' => '2026',
+            'examination_place' => 'Preah Sisowath Center',
+            'examination_date' => '2026-08-20',
+            'certificate_number' => 'CERT-2026-120489',
         ];
     }
 
@@ -128,7 +123,6 @@ class ApplicationApiTest extends TestCase
             ApplicationDocument::TYPE_PORTRAIT_PHOTO => UploadedFile::fake()->create('portrait.jpg', 200, 'image/jpeg'),
             ApplicationDocument::TYPE_NATIONAL_ID => UploadedFile::fake()->create('national_id.pdf', 300, 'application/pdf'),
             ApplicationDocument::TYPE_HIGH_SCHOOL_CERTIFICATE => UploadedFile::fake()->create('certificate.pdf', 300, 'application/pdf'),
-            ApplicationDocument::TYPE_HIGH_SCHOOL_EXAM_RESULT => UploadedFile::fake()->create('exam_result.pdf', 300, 'application/pdf'),
         ];
 
         foreach ($files as $type => $file) {
@@ -236,7 +230,7 @@ class ApplicationApiTest extends TestCase
         $this->putJson("/api/v1/applications/{$applicationId}/academic-background", $this->validAcademicBackgroundPayload())
             ->assertOk()
             ->assertJsonPath('data.progress.academic_background_completed', true)
-            ->assertJsonPath('data.academic_background.grade_result', 'Grade A');
+            ->assertJsonPath('data.academic_background.bacll_grade', 'Grade A');
 
         // Step 3: Faculty & Major selection
         $this->putJson("/api/v1/applications/{$applicationId}/program", [
@@ -247,7 +241,7 @@ class ApplicationApiTest extends TestCase
             ->assertJsonPath('data.progress.program_selection_completed', true)
             ->assertJsonPath('data.progress.ready_to_submit', false)
             ->assertJsonPath('data.degree_level', "Bachelor's")
-            ->assertJsonPath('data.study_mode', 'Full-time');
+            ->assertJsonPath('data.study_mode', 'Morning');
 
         // Step 4: Upload all required documents
         $this->uploadRequiredDocuments($applicationId);
@@ -368,5 +362,63 @@ class ApplicationApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.status', 'resubmitted')
             ->assertJsonPath('data.status_label', 'Resubmitted');
+    }
+
+    public function test_admin_can_assign_multiple_study_modes_and_student_must_choose_from_assigned_modes(): void
+    {
+        $admin = User::factory()->create([
+            'email' => 'admin-modes@example.com',
+            'role_id' => $this->adminRole->id,
+        ]);
+        $student = $this->createStudent('student-modes@example.com');
+
+        [$faculty] = $this->createFacultyAndMajor();
+
+        // Admin creates a major with 3 assigned study modes
+        Sanctum::actingAs($admin);
+        $createRes = $this->postJson('/api/v1/admin/majors', [
+            'faculty_id' => $faculty->id,
+            'name' => 'Data Science & AI',
+            'degree_level' => "Bachelor's Degree",
+            'study_modes' => ['Morning', 'Evening', 'Night'],
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.study_modes', ['Morning', 'Evening', 'Night']);
+
+        $majorId = $createRes->json('data.id');
+
+        // Filtering majors by any of the assigned study modes returns the major
+        $this->getJson('/api/v1/majors?study_mode=Evening')
+            ->assertOk()
+            ->assertJsonFragment(['id' => $majorId]);
+
+        // Admin updates the major to only allow 2 study modes
+        $this->putJson("/api/v1/admin/majors/{$majorId}", [
+            'study_modes' => ['Morning', 'Evening'],
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.study_modes', ['Morning', 'Evening']);
+
+        // Student creates an application
+        Sanctum::actingAs($student);
+        $applicationId = $this->postJson('/api/v1/applications')->json('data.id');
+
+        // Student cannot choose a study mode not assigned to the major
+        $this->putJson("/api/v1/applications/{$applicationId}/program", [
+            'faculty_id' => $faculty->id,
+            'major_id' => $majorId,
+            'study_mode' => 'Night',
+        ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['study_mode']);
+
+        // Student can choose any study mode assigned to the major
+        $this->putJson("/api/v1/applications/{$applicationId}/program", [
+            'faculty_id' => $faculty->id,
+            'major_id' => $majorId,
+            'study_mode' => 'Evening',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.study_mode', 'Evening');
     }
 }
