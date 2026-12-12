@@ -38,6 +38,14 @@ class SystemSetting extends Model
             'application_deadline' => null,
             'results_publicly_visible' => true,
             'maintenance_mode' => false,
+            'bakong_account_id' => (string) config('bakong.account_id', 'rupp_admissions@aclb'),
+            'bakong_merchant_name' => (string) config('bakong.merchant_name', 'ROYAL UNIVERSITY OF PHNOM PENH'),
+            'bakong_merchant_city' => (string) config('bakong.merchant_city', 'Phnom Penh'),
+            'bakong_store_label' => (string) config('bakong.store_label', 'RUPP Admissions'),
+            'bakong_default_fee_usd' => (float) config('bakong.default_fee_usd', 15.00),
+            'bakong_khr_rate' => (int) config('bakong.khr_exchange_rate', 4000),
+            'bakong_qr_ttl_minutes' => (int) config('bakong.qr_ttl_minutes', 30),
+            'bakong_api_token' => (string) config('bakong.api_token', ''),
         ];
     }
 

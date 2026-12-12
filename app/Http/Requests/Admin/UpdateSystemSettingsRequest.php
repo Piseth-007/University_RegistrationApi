@@ -27,6 +27,14 @@ class UpdateSystemSettingsRequest extends FormRequest
             'application_deadline' => ['nullable', 'date', 'after_or_equal:application_open_date'],
             'results_publicly_visible' => ['sometimes', 'boolean'],
             'maintenance_mode' => ['sometimes', 'boolean'],
+            'bakong_account_id' => ['sometimes', 'string', 'max:100'],
+            'bakong_merchant_name' => ['sometimes', 'string', 'max:60'],
+            'bakong_merchant_city' => ['sometimes', 'string', 'max:40'],
+            'bakong_store_label' => ['sometimes', 'string', 'max:40'],
+            'bakong_default_fee_usd' => ['sometimes', 'numeric', 'min:0.01', 'max:9999.99'],
+            'bakong_khr_rate' => ['sometimes', 'integer', 'min:1000', 'max:10000'],
+            'bakong_qr_ttl_minutes' => ['sometimes', 'integer', 'min:1', 'max:1440'],
+            'bakong_api_token' => ['nullable', 'string', 'max:2000'],
         ];
     }
 

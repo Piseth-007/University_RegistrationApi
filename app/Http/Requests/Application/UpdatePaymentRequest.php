@@ -24,7 +24,7 @@ class UpdatePaymentRequest extends FormRequest
             'payment_method' => [
                 'required',
                 'string',
-                Rule::in(['aba_khqr', 'acleda_khqr', 'wing', 'bank_transfer']),
+                Rule::in(['bakong_khqr', 'aba_khqr', 'acleda_khqr', 'wing', 'bank_transfer']),
             ],
             'payment_reference' => ['required', 'string', 'min:3', 'max:120'],
             'payment_amount' => ['sometimes', 'numeric', 'min:0', 'max:9999.99'],

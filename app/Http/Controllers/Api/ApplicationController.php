@@ -12,6 +12,7 @@ use App\Http\Requests\Application\UpdateProgramSelectionRequest;
 use App\Models\Application;
 use App\Models\ApplicationDocument;
 use App\Models\Major;
+use App\Services\BakongKhqrService;
 use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -228,6 +229,69 @@ class ApplicationController extends Controller
         return response()->json([
             'message' => 'Application fee payment details saved successfully.',
             'data' => $this->formatApplication($application),
+        ]);
+    }
+
+    public function generateKhqr(
+        Request $request,
+        Application $application,
+        BakongKhqrService $khqrService,
+    ): JsonResponse {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        $currency = strtoupper((string) $request->query('currency', BakongKhqrService::CURRENCY_USD));
+        // Use dynamic system fee unless the application already has a verified custom amount
+        $feeUsd = $application->payment_status === Application::PAYMENT_VERIFIED && $application->payment_amount > 0
+            ? (float) $application->payment_amount
+            : null;
+
+        $payload = $khqrService->generateIndividualKhqr(
+            billNumber: $application->reference_number,
+            currency: $currency,
+            amountUsd: $feeUsd,
+        );
+
+        return response()->json([
+            'message' => 'Bakong KHQR generated successfully.',
+            'data' => $payload,
+        ]);
+    }
+
+    public function verifyKhqr(
+        Request $request,
+        Application $application,
+        BakongKhqrService $khqrService,
+    ): JsonResponse {
+        if ($denied = $this->ensureOwner($request, $application)) {
+            return $denied;
+        }
+
+        $validated = $request->validate([
+            'md5' => ['required', 'string', 'size:32'],
+        ]);
+
+        $result = $khqrService->checkTransactionByMd5($validated['md5']);
+
+        if ($result['paid']) {
+            $application->update([
+                'payment_method' => 'bakong_khqr',
+                'payment_reference' => $result['transaction_hash'] ?: $validated['md5'],
+                'payment_amount' => $result['amount'] ?? ($application->payment_amount ?: (float) config('bakong.default_fee_usd', 15.00)),
+                'payment_status' => Application::PAYMENT_VERIFIED,
+                'payment_submitted_at' => $application->payment_submitted_at ?? now(),
+            ]);
+
+            $application->refresh()->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents']);
+        }
+
+        return response()->json([
+            'message' => $result['message'],
+            'data' => [
+                ...$result,
+                'application' => $result['paid'] ? $this->formatApplication($application) : null,
+            ],
         ]);
     }
 
