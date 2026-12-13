@@ -39,7 +39,8 @@ class FacultyController extends Controller
                         'majors' => fn ($q) => $q->where('is_active', true),
                     ])
                     ->orderBy('id')
-                    ->get();
+                    ->get()
+                    ->toArray();
             });
 
             return response()->json([
@@ -95,7 +96,7 @@ class FacultyController extends Controller
                 'majors' => fn ($q) => $q->where('is_active', true)->orderBy('id'),
             ])->loadCount([
                 'majors' => fn ($q) => $q->where('is_active', true),
-            ]);
+            ])->toArray();
         });
 
         return response()->json([
@@ -109,7 +110,7 @@ class FacultyController extends Controller
         $validated = $request->validated();
 
         if (empty($validated['slug'])) {
-            $validated['slug'] = Str::slug($validated['name']);
+            $validated['slug'] = $this->generateUniqueSlug($validated['name']);
         }
 
         $faculty = Faculty::create($validated);
@@ -123,7 +124,13 @@ class FacultyController extends Controller
 
     public function update(UpdateFacultyRequest $request, Faculty $faculty): JsonResponse
     {
-        $faculty->update($request->validated());
+        $validated = $request->validated();
+
+        if (array_key_exists('slug', $validated) && empty($validated['slug'])) {
+            $validated['slug'] = $this->generateUniqueSlug($validated['name'] ?? $faculty->name, $faculty->id);
+        }
+
+        $faculty->update($validated);
         Cache::forget(self::CACHE_KEY_ACTIVE);
         Cache::forget("catalog:faculty:{$faculty->id}");
         Cache::forget('catalog:majors:active');
@@ -132,6 +139,23 @@ class FacultyController extends Controller
             'message' => 'Faculty updated successfully.',
             'data' => $faculty->fresh(),
         ]);
+    }
+
+    private function generateUniqueSlug(string $name, ?int $ignoreId = null): string
+    {
+        $base = Str::slug($name) ?: 'faculty';
+        $slug = $base;
+        $counter = 2;
+
+        while (Faculty::query()
+            ->where('slug', $slug)
+            ->when($ignoreId !== null, fn ($q) => $q->where('id', '!=', $ignoreId))
+            ->exists()) {
+            $slug = "{$base}-{$counter}";
+            $counter++;
+        }
+
+        return $slug;
     }
 
     public function destroy(Faculty $faculty): JsonResponse

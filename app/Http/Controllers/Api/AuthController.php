@@ -6,20 +6,30 @@ use App\Http\Requests\Auth\ForgotPasswordRequest;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Requests\Auth\ResetPasswordRequest;
+use App\Http\Requests\Auth\VerifyResetOtpRequest;
 use App\Models\Role;
 use App\Models\User;
+use App\Notifications\PasswordResetOtpNotification;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Laravel\Socialite\Facades\Socialite;
 use Throwable;
 class AuthController extends Controller
 {
+    private const PASSWORD_RESET_OTP_TTL_MINUTES = 10;
+
+    private const PASSWORD_RESET_RESEND_COOLDOWN_SECONDS = 60;
+
+    private const PASSWORD_RESET_MAX_VERIFY_ATTEMPTS = 5;
     // Register
     public function register(RegisterRequest $request): JsonResponse
     {
@@ -168,7 +178,7 @@ class AuthController extends Controller
     // Handle Google OAuth Callback
     public function handleGoogleCallback(Request $request): JsonResponse|RedirectResponse
     {
-        $frontendCallbackUrl = rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/').'/auth/google/callback';
+        $frontendCallbackUrl = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/').'/auth/google/callback';
 
         try {
             /** @var \Laravel\Socialite\Two\GoogleProvider $driver */
@@ -235,40 +245,192 @@ class AuthController extends Controller
 
     public function forgotPassword(ForgotPasswordRequest $request): JsonResponse
     {
-        Password::sendResetLink($request->only('email'));
+        $email = strtolower(trim((string) $request->validated('email')));
+        $sendThrottleKey = 'password-reset-send:'.sha1($email);
+
+        if (RateLimiter::tooManyAttempts($sendThrottleKey, 1)) {
+            $retryAfter = RateLimiter::availableIn($sendThrottleKey);
+
+            return response()->json([
+                'message' => "Please wait {$retryAfter} seconds before requesting another verification code.",
+                'retry_after_seconds' => $retryAfter,
+            ], 429);
+        }
+
+        RateLimiter::hit($sendThrottleKey, self::PASSWORD_RESET_RESEND_COOLDOWN_SECONDS);
+
+        $user = User::whereRaw('LOWER(email) = ?', [$email])->first();
+
+        if ($user) {
+            $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $normalizedUserEmail = strtolower($user->email);
+
+            DB::table('password_reset_tokens')->updateOrInsert(
+                ['email' => $normalizedUserEmail],
+                [
+                    'token' => Hash::make($otp),
+                    'created_at' => now(),
+                ]
+            );
+
+            RateLimiter::clear('password-reset-verify:'.sha1($normalizedUserEmail));
+
+            try {
+                $user->notify(new PasswordResetOtpNotification($otp, self::PASSWORD_RESET_OTP_TTL_MINUTES));
+            } catch (Throwable $e) {
+                DB::table('password_reset_tokens')
+                    ->where('email', $normalizedUserEmail)
+                    ->delete();
+                RateLimiter::clear($sendThrottleKey);
+
+                Log::error('Failed to send password reset OTP email.', [
+                    'user_id' => $user->id,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return response()->json([
+                    'message' => 'Unable to send verification email right now. Please try again later.',
+                ], 503);
+            }
+        }
 
         return response()->json([
-            'message' => 'If an account matches that email address, a password reset link has been sent.',
+            'message' => 'If an account matches that email address, a 6-digit verification code has been sent.',
+            'expires_in_minutes' => self::PASSWORD_RESET_OTP_TTL_MINUTES,
+            'retry_after_seconds' => self::PASSWORD_RESET_RESEND_COOLDOWN_SECONDS,
+        ]);
+    }
+
+    public function verifyResetOtp(VerifyResetOtpRequest $request): JsonResponse
+    {
+        $validated = $request->validated();
+        $result = $this->validatePasswordResetOtp($validated['email'], $validated['otp']);
+
+        if ($result['error'] !== null) {
+            return response()->json([
+                'message' => $result['error'],
+                'errors' => [
+                    'otp' => [$result['error']],
+                ],
+            ], $result['status']);
+        }
+
+        return response()->json([
+            'message' => 'OTP verified successfully. You may now set a new password.',
+            'verified' => true,
         ]);
     }
 
     public function resetPassword(ResetPasswordRequest $request): JsonResponse
     {
-        $status = Password::reset(
-            $request->only('email', 'password', 'password_confirmation', 'token'),
-            function (User $user, string $password) {
-                $user->forceFill([
-                    'password' => Hash::make($password),
-                    'remember_token' => Str::random(60),
-                ])->save();
+        $validated = $request->validated();
+        $result = $this->validatePasswordResetOtp($validated['email'], $validated['otp']);
 
-                $user->tokens()->delete();
+        if ($result['error'] !== null || ! $result['user']) {
+            $errorMessage = $result['error'] ?? 'The provided OTP code is invalid.';
 
-                event(new PasswordReset($user));
-            }
-        );
-
-        if ($status !== Password::PASSWORD_RESET) {
             return response()->json([
-                'message' => __($status),
+                'message' => $errorMessage,
                 'errors' => [
-                    'email' => [__($status)],
+                    'otp' => [$errorMessage],
                 ],
-            ], 422);
+            ], $result['status']);
         }
+
+        /** @var User $user */
+        $user = $result['user'];
+        $normalizedUserEmail = strtolower($user->email);
+
+        $user->forceFill([
+            'password' => Hash::make($validated['password']),
+            'remember_token' => Str::random(60),
+        ])->save();
+
+        DB::table('password_reset_tokens')
+            ->where('email', $normalizedUserEmail)
+            ->delete();
+
+        RateLimiter::clear('password-reset-verify:'.sha1($normalizedUserEmail));
+        RateLimiter::clear('password-reset-send:'.sha1($normalizedUserEmail));
+
+        $user->tokens()->delete();
+
+        event(new PasswordReset($user));
 
         return response()->json([
             'message' => 'Your password has been reset successfully.',
         ]);
+    }
+
+    /**
+     * @return array{user: ?User, error: ?string, status: int}
+     */
+    private function validatePasswordResetOtp(string $email, string $otp): array
+    {
+        $normalizedEmail = strtolower(trim($email));
+        $attemptsKey = 'password-reset-verify:'.sha1($normalizedEmail);
+
+        if (RateLimiter::tooManyAttempts($attemptsKey, self::PASSWORD_RESET_MAX_VERIFY_ATTEMPTS)) {
+            DB::table('password_reset_tokens')
+                ->where('email', $normalizedEmail)
+                ->delete();
+
+            return [
+                'user' => null,
+                'error' => 'Too many invalid OTP attempts. Please request a new verification code.',
+                'status' => 429,
+            ];
+        }
+
+        $user = User::whereRaw('LOWER(email) = ?', [$normalizedEmail])->first();
+
+        if (! $user) {
+            RateLimiter::hit($attemptsKey, self::PASSWORD_RESET_OTP_TTL_MINUTES * 60);
+
+            return ['user' => null, 'error' => 'The provided OTP code is invalid.', 'status' => 422];
+        }
+
+        $record = DB::table('password_reset_tokens')
+            ->where('email', strtolower($user->email))
+            ->first();
+
+        if (! $record || ! $record->created_at) {
+            RateLimiter::hit($attemptsKey, self::PASSWORD_RESET_OTP_TTL_MINUTES * 60);
+
+            return ['user' => null, 'error' => 'The provided OTP code is invalid.', 'status' => 422];
+        }
+
+        $createdAt = Carbon::parse($record->created_at);
+        if ($createdAt->addMinutes(self::PASSWORD_RESET_OTP_TTL_MINUTES)->isPast()) {
+            DB::table('password_reset_tokens')
+                ->where('email', strtolower($user->email))
+                ->delete();
+
+            return [
+                'user' => null,
+                'error' => 'The OTP code has expired. Please request a new code.',
+                'status' => 422,
+            ];
+        }
+
+        if (! Hash::check($otp, (string) $record->token)) {
+            RateLimiter::hit($attemptsKey, self::PASSWORD_RESET_OTP_TTL_MINUTES * 60);
+
+            if (RateLimiter::tooManyAttempts($attemptsKey, self::PASSWORD_RESET_MAX_VERIFY_ATTEMPTS)) {
+                DB::table('password_reset_tokens')
+                    ->where('email', strtolower($user->email))
+                    ->delete();
+
+                return [
+                    'user' => null,
+                    'error' => 'Too many invalid OTP attempts. Please request a new verification code.',
+                    'status' => 429,
+                ];
+            }
+
+            return ['user' => null, 'error' => 'The provided OTP code is invalid.', 'status' => 422];
+        }
+
+        return ['user' => $user, 'error' => null, 'status' => 200];
     }
 }

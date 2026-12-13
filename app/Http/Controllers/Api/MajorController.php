@@ -63,7 +63,8 @@ class MajorController extends Controller
                     ->with('faculty:id,slug,name,short_name')
                     ->where('is_active', true)
                     ->orderBy('id')
-                    ->get();
+                    ->get()
+                    ->toArray();
             });
 
             return response()->json([
@@ -128,7 +129,7 @@ class MajorController extends Controller
     public function show(Major $major): JsonResponse
     {
         $cached = Cache::remember("catalog:major:{$major->id}", 300, function () use ($major) {
-            return $major->load('faculty:id,slug,name,short_name');
+            return $major->load('faculty:id,slug,name,short_name')->toArray();
         });
 
         return response()->json([
@@ -142,7 +143,7 @@ class MajorController extends Controller
         $validated = $request->validated();
 
         if (empty($validated['slug'])) {
-            $validated['slug'] = Str::slug($validated['name']);
+            $validated['slug'] = $this->generateUniqueSlug($validated['name']);
         }
 
         $validated['study_modes'] = Major::normalizeStudyModes($validated['study_modes'] ?? null);
@@ -163,6 +164,10 @@ class MajorController extends Controller
         $oldFacultyId = $major->faculty_id;
         $validated = $request->validated();
 
+        if (array_key_exists('slug', $validated) && empty($validated['slug'])) {
+            $validated['slug'] = $this->generateUniqueSlug($validated['name'] ?? $major->name, $major->id);
+        }
+
         if (array_key_exists('study_modes', $validated)) {
             $validated['study_modes'] = Major::normalizeStudyModes($validated['study_modes']);
         }
@@ -178,6 +183,23 @@ class MajorController extends Controller
             'message' => 'Major updated successfully.',
             'data' => $major->fresh()->load('faculty:id,slug,name,short_name'),
         ]);
+    }
+
+    private function generateUniqueSlug(string $name, ?int $ignoreId = null): string
+    {
+        $base = Str::slug($name) ?: 'major';
+        $slug = $base;
+        $counter = 2;
+
+        while (Major::query()
+            ->where('slug', $slug)
+            ->when($ignoreId !== null, fn ($q) => $q->where('id', '!=', $ignoreId))
+            ->exists()) {
+            $slug = "{$base}-{$counter}";
+            $counter++;
+        }
+
+        return $slug;
     }
 
     public function destroy(Major $major): JsonResponse
