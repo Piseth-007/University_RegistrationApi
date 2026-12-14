@@ -17,6 +17,8 @@ use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class ApplicationController extends Controller
 {
@@ -24,7 +26,7 @@ class ApplicationController extends Controller
     {
         $applications = $request->user()
             ->applications()
-            ->with(['faculty', 'major', 'personalInfo', 'academicBackground'])
+            ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents'])
             ->latest('id')
             ->get()
             ->map(fn (Application $application) => $this->formatApplication($application));
@@ -40,20 +42,38 @@ class ApplicationController extends Controller
         $user = $request->user();
         $academicYear = $request->validated('academic_year') ?: Application::defaultAcademicYear();
 
-        $existing = $user->applications()
+        $existingDraft = $user->applications()
             ->where('academic_year', $academicYear)
-            ->where('status', '!=', Application::STATUS_REJECTED)
+            ->where('status', Application::STATUS_DRAFT)
             ->with(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name'])
             ->first();
 
-        if ($existing) {
+        if ($existingDraft) {
             return response()->json([
-                'message' => "You already have an active application for the {$academicYear} academic year.",
-                'data' => $this->formatApplication($existing, includeTimeline: true),
+                'message' => "You already have an active draft application for the {$academicYear} academic year.",
+                'data' => $this->formatApplication($existingDraft, includeTimeline: true),
             ], 409);
         }
 
-        $application = DB::transaction(function () use ($user, $academicYear) {
+        // Find the most recent previous application to copy personal info, academic background & supporting documents
+        $copyFromId = $request->validated('copy_from_application_id');
+        $sourceApplication = null;
+        if ($copyFromId) {
+            $sourceApplication = $user->applications()
+                ->where('id', $copyFromId)
+                ->with(['personalInfo', 'academicBackground', 'documents'])
+                ->first();
+        }
+        if (! $sourceApplication) {
+            $sourceApplication = $user->applications()
+                ->with(['personalInfo', 'academicBackground', 'documents'])
+                ->latest('id')
+                ->first();
+        }
+
+        $copiedFromPrevious = false;
+
+        $application = DB::transaction(function () use ($user, $academicYear, $sourceApplication, &$copiedFromPrevious) {
             $application = Application::create([
                 'user_id' => $user->id,
                 'reference_number' => Application::generateReferenceNumber($academicYear),
@@ -61,15 +81,78 @@ class ApplicationController extends Controller
                 'status' => Application::STATUS_DRAFT,
             ]);
 
-            $application->personalInfo()->create([
-                'email' => $user->email,
-            ]);
+            if ($sourceApplication?->personalInfo) {
+                $personalData = collect($sourceApplication->personalInfo->toArray())
+                    ->except(['id', 'application_id', 'created_at', 'updated_at'])
+                    ->all();
+                $personalData['email'] = $personalData['email'] ?: $user->email;
+                $application->personalInfo()->create($personalData);
+                $copiedFromPrevious = true;
+            } else {
+                $application->personalInfo()->create([
+                    'email' => $user->email,
+                ]);
+            }
+
+            if ($sourceApplication?->academicBackground) {
+                $academicData = collect($sourceApplication->academicBackground->toArray())
+                    ->except(['id', 'application_id', 'created_at', 'updated_at'])
+                    ->all();
+                $application->academicBackground()->create($academicData);
+                $copiedFromPrevious = true;
+            }
+
+            if ($sourceApplication && $sourceApplication->documents->isNotEmpty()) {
+                foreach ($sourceApplication->documents as $sourceDoc) {
+                    if ($sourceDoc->document_type === ApplicationDocument::TYPE_PAYMENT_RECEIPT) {
+                        continue;
+                    }
+                    if (in_array($sourceDoc->status, [
+                        ApplicationDocument::STATUS_REJECTED,
+                        ApplicationDocument::STATUS_NEEDS_REPLACEMENT,
+                    ], true)) {
+                        continue;
+                    }
+
+                    $disk = $sourceDoc->disk ?: (string) config('filesystems.documents_disk', 'local');
+                    $newPath = $sourceDoc->file_path;
+                    if ($sourceDoc->file_path && Storage::disk($disk)->exists($sourceDoc->file_path)) {
+                        $ext = pathinfo($sourceDoc->file_path, PATHINFO_EXTENSION);
+                        $targetPath = "applications/{$application->id}/documents/".Str::random(32).($ext ? ".{$ext}" : '');
+                        if (Storage::disk($disk)->copy($sourceDoc->file_path, $targetPath)) {
+                            $newPath = $targetPath;
+                        }
+                    }
+
+                    $newDoc = $application->documents()->create([
+                        'document_type' => $sourceDoc->document_type,
+                        'original_name' => $sourceDoc->original_name,
+                        'file_path' => $newPath,
+                        'disk' => $disk,
+                        'mime_type' => $sourceDoc->mime_type,
+                        'file_size' => $sourceDoc->file_size,
+                        'status' => ApplicationDocument::STATUS_PENDING,
+                    ]);
+
+                    $newDoc->histories()->create([
+                        'action' => 'Document copied from previous application',
+                        'previous_status' => null,
+                        'new_status' => ApplicationDocument::STATUS_PENDING,
+                        'actor_id' => $user->id,
+                        'comment' => "Copied from application {$sourceApplication->reference_number}.",
+                    ]);
+
+                    $copiedFromPrevious = true;
+                }
+            }
 
             $application->statusHistories()->create([
                 'from_status' => null,
                 'to_status' => Application::STATUS_DRAFT,
                 'activity' => 'Application created',
-                'description' => "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year.",
+                'description' => $copiedFromPrevious && $sourceApplication
+                    ? "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year with details copied from {$sourceApplication->reference_number}."
+                    : "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year.",
                 'updated_by' => $user->id,
             ]);
 
@@ -79,7 +162,10 @@ class ApplicationController extends Controller
         $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name']);
 
         return response()->json([
-            'message' => 'Application draft created successfully.',
+            'message' => $copiedFromPrevious
+                ? 'New application created with your previous information copied.'
+                : 'Application draft created successfully.',
+            'copied_from_previous' => $copiedFromPrevious,
             'data' => $this->formatApplication($application, includeTimeline: true),
         ], 201);
     }
@@ -184,6 +270,20 @@ class ApplicationController extends Controller
 
         $validated = $request->validated();
         $major = Major::findOrFail($validated['major_id']);
+
+        $duplicateMajor = $request->user()
+            ->applications()
+            ->where('id', '!=', $application->id)
+            ->where('academic_year', $application->academic_year)
+            ->where('status', '!=', Application::STATUS_REJECTED)
+            ->where('major_id', $major->id)
+            ->exists();
+
+        if ($duplicateMajor) {
+            return response()->json([
+                'message' => 'You have already applied for this major in the current academic year. Please choose a different major.',
+            ], 422);
+        }
         $availableModes = $major->availableStudyModes();
         $resolvedStudyMode = ! empty($validated['study_mode'])
             ? ($major->findMatchingStudyMode($validated['study_mode']) ?? $validated['study_mode'])

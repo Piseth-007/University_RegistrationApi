@@ -435,4 +435,73 @@ class ApplicationApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.study_mode', 'Evening');
     }
+
+    public function test_student_can_apply_for_another_major_with_auto_copied_data(): void
+    {
+        $student = $this->createStudent('multi-major@example.com');
+        [$faculty, $major1] = $this->createFacultyAndMajor();
+        $major2 = Major::create([
+            'faculty_id' => $faculty->id,
+            'name' => 'Data Science',
+            'slug' => 'data-science',
+            'degree_level' => "Bachelor's Degree",
+            'study_modes' => ['Morning', 'Afternoon'],
+            'is_active' => true,
+        ]);
+
+        Sanctum::actingAs($student);
+
+        // 1. Create and submit first application
+        $firstAppId = $this->postJson('/api/v1/applications', [
+            'academic_year' => '2026-2027',
+        ])->assertCreated()->json('data.id');
+
+        $this->putJson("/api/v1/applications/{$firstAppId}/personal-info", $this->validPersonalInfoPayload())->assertOk();
+        $this->putJson("/api/v1/applications/{$firstAppId}/academic-background", $this->validAcademicBackgroundPayload())->assertOk();
+        $this->putJson("/api/v1/applications/{$firstAppId}/program", [
+            'faculty_id' => $faculty->id,
+            'major_id' => $major1->id,
+            'degree_level' => "Bachelor's Degree",
+            'study_mode' => 'Morning',
+        ])->assertOk();
+        $this->uploadRequiredDocuments($firstAppId);
+        $this->postJson("/api/v1/applications/{$firstAppId}/submit", ['declaration_accepted' => true])->assertOk();
+
+        // 2. Create second application for another major — personal info, academic background & supporting docs auto-copied
+        $secondRes = $this->postJson('/api/v1/applications', [
+            'academic_year' => '2026-2027',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('copied_from_previous', true)
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.major_id', null)
+            ->assertJsonPath('data.personal_info.full_name_english', 'CHAN SOKHA')
+            ->assertJsonPath('data.personal_info.father_name_khmer', 'លៀង សុន')
+            ->assertJsonPath('data.academic_background.high_school_name_khmer', 'វិទ្យាល័យព្រះស៊ីសុវត្ថិ')
+            ->assertJsonPath('data.progress.personal_info_completed', true)
+            ->assertJsonPath('data.progress.academic_background_completed', true)
+            ->assertJsonPath('data.progress.documents_completed', true)
+            ->assertJsonPath('data.progress.program_selection_completed', false);
+
+        $secondAppId = $secondRes->json('data.id');
+
+        // 3. Cannot select the exact same major already applied for
+        $this->putJson("/api/v1/applications/{$secondAppId}/program", [
+            'faculty_id' => $faculty->id,
+            'major_id' => $major1->id,
+            'degree_level' => "Bachelor's Degree",
+            'study_mode' => 'Morning',
+        ])->assertStatus(422);
+
+        // 4. Can select a different major
+        $this->putJson("/api/v1/applications/{$secondAppId}/program", [
+            'faculty_id' => $faculty->id,
+            'major_id' => $major2->id,
+            'degree_level' => "Bachelor's Degree",
+            'study_mode' => 'Afternoon',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.major_id', $major2->id)
+            ->assertJsonPath('data.progress.program_selection_completed', true);
+    }
 }

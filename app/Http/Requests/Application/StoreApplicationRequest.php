@@ -21,6 +21,7 @@ class StoreApplicationRequest extends FormRequest
     {
         return [
             'academic_year' => ['nullable', 'string', 'max:20', 'regex:/^\d{4}-\d{4}$/'],
+            'copy_from_application_id' => ['nullable', 'integer', 'exists:applications,id'],
         ];
     }
 
