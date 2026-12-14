@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Major\StoreMajorRequest;
 use App\Http\Requests\Major\UpdateMajorRequest;
 use App\Models\Major;
+use App\Support\DashboardCache;
+use App\Support\QuerySearch;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -14,6 +16,23 @@ use Illuminate\Support\Str;
 class MajorController extends Controller
 {
     private const CACHE_KEY_ACTIVE = 'catalog:majors:active';
+
+    private const CATALOG_VERSION_KEY = 'catalog:majors:version';
+
+    public static function catalogVersion(): int
+    {
+        return (int) Cache::rememberForever(self::CATALOG_VERSION_KEY, static fn (): int => 1);
+    }
+
+    public static function bumpCatalogVersion(): void
+    {
+        Cache::forget(self::CACHE_KEY_ACTIVE);
+        if (Cache::has(self::CATALOG_VERSION_KEY)) {
+            Cache::increment(self::CATALOG_VERSION_KEY);
+        } else {
+            Cache::forever(self::CATALOG_VERSION_KEY, 2);
+        }
+    }
 
     private const SUMMARY_COLUMNS = [
         'id',
@@ -48,29 +67,43 @@ class MajorController extends Controller
 
         $columns = $summaryOnly ? self::SUMMARY_COLUMNS : self::FULL_COLUMNS;
 
-        $isDefaultQuery = ! $includeInactive
-            && ! $summaryOnly
-            && empty($facultyParam)
+        $isCacheableQuery = ! $includeInactive
             && (empty($degreeLevel) || $degreeLevel === 'ALL')
             && (empty($studyMode) || $studyMode === 'ALL')
             && $search === ''
             && $perPage <= 0;
 
-        if ($isDefaultQuery) {
-            $majors = Cache::remember(self::CACHE_KEY_ACTIVE, 300, function () use ($columns) {
-                return Major::query()
+        if ($isCacheableQuery) {
+            $facultyKey = empty($facultyParam) || $facultyParam === 'ALL' ? 'all' : (string) $facultyParam;
+            $cacheKey = sprintf(
+                'catalog:majors:v%d:s_%d:f_%s',
+                self::catalogVersion(),
+                $summaryOnly ? 1 : 0,
+                $facultyKey,
+            );
+
+            $majors = Cache::remember($cacheKey, 300, function () use ($columns, $facultyParam) {
+                $q = Major::query()
                     ->select($columns)
                     ->with('faculty:id,slug,name,short_name')
                     ->where('is_active', true)
-                    ->orderBy('id')
-                    ->get()
-                    ->toArray();
+                    ->orderBy('id');
+
+                if ($facultyParam && $facultyParam !== 'ALL') {
+                    if (is_numeric($facultyParam)) {
+                        $q->where('faculty_id', (int) $facultyParam);
+                    } else {
+                        $q->whereHas('faculty', fn ($fq) => $fq->where('slug', $facultyParam));
+                    }
+                }
+
+                return $q->get()->toArray();
             });
 
             return response()->json([
                 'message' => 'Majors retrieved successfully.',
                 'data' => $majors,
-            ]);
+            ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
         }
 
         $query = Major::query()
@@ -100,8 +133,8 @@ class MajorController extends Controller
 
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhereHas('faculty', fn ($fq) => $fq->where('name', 'ilike', "%{$search}%"));
+                QuerySearch::whereLike($q, 'name', $search);
+                $q->orWhereHas('faculty', fn ($fq) => QuerySearch::whereLike($fq, 'name', $search));
             });
         }
 
@@ -135,7 +168,7 @@ class MajorController extends Controller
         return response()->json([
             'message' => 'Major retrieved successfully.',
             'data' => $cached,
-        ]);
+        ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     public function store(StoreMajorRequest $request): JsonResponse
@@ -149,9 +182,10 @@ class MajorController extends Controller
         $validated['study_modes'] = Major::normalizeStudyModes($validated['study_modes'] ?? null);
 
         $major = Major::create($validated)->load('faculty:id,slug,name,short_name');
-        Cache::forget(self::CACHE_KEY_ACTIVE);
+        self::bumpCatalogVersion();
         Cache::forget('catalog:faculties:active');
         Cache::forget("catalog:faculty:{$major->faculty_id}");
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Major created successfully.',
@@ -173,11 +207,12 @@ class MajorController extends Controller
         }
 
         $major->update($validated);
-        Cache::forget(self::CACHE_KEY_ACTIVE);
+        self::bumpCatalogVersion();
         Cache::forget("catalog:major:{$major->id}");
         Cache::forget('catalog:faculties:active');
         Cache::forget("catalog:faculty:{$oldFacultyId}");
         Cache::forget("catalog:faculty:{$major->faculty_id}");
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Major updated successfully.',
@@ -207,10 +242,11 @@ class MajorController extends Controller
         $majorId = $major->id;
         $facultyId = $major->faculty_id;
         $major->delete();
-        Cache::forget(self::CACHE_KEY_ACTIVE);
+        self::bumpCatalogVersion();
         Cache::forget("catalog:major:{$majorId}");
         Cache::forget('catalog:faculties:active');
         Cache::forget("catalog:faculty:{$facultyId}");
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Major deleted successfully.',

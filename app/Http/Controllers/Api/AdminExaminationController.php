@@ -7,11 +7,16 @@ use App\Http\Requests\Examination\AssignExaminationRequest;
 use App\Http\Requests\Examination\RecordExaminationScoresRequest;
 use App\Http\Requests\Examination\StoreExaminationRequest;
 use App\Http\Requests\Examination\UpdateExaminationRequest;
+use App\Jobs\NotifyExamResultsPublishedJob;
+use App\Jobs\NotifyExamScheduledJob;
 use App\Models\Application;
 use App\Models\Examination;
 use App\Models\ExaminationAssignment;
 use App\Models\User;
-use App\Services\NotificationService;
+use App\Support\DashboardCache;
+use App\Support\QuerySearch;
+use App\Support\RoleCache;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -94,6 +99,8 @@ class AdminExaminationController extends Controller
         $examination->load(['faculty:id,name,slug', 'major:id,name,slug', 'creator:id,name'])
             ->loadCount('assignments');
 
+        DashboardCache::bump();
+
         return response()->json([
             'message' => 'Examination created successfully.',
             'data' => $this->formatExamination($examination),
@@ -110,15 +117,91 @@ class AdminExaminationController extends Controller
             'faculty:id,name,slug',
             'major:id,name,slug',
             'creator:id,name',
-            'assignments.application:id,user_id,reference_number,status,faculty_id,major_id',
-            'assignments.application.user:id,name,email',
-            'assignments.application.personalInfo:id,application_id,full_name_english,full_name_khmer',
-            'assignments.grader:id,name',
-        ])->loadCount('assignments');
+        ])->loadCount([
+            'assignments',
+            'assignments as graded_count' => fn (Builder $q) => $q->whereNotNull('graded_at'),
+            'assignments as accepted_count' => fn (Builder $q) => $q->where('result_status', ExaminationAssignment::RESULT_ACCEPTED),
+            'assignments as not_accepted_count' => fn (Builder $q) => $q->where('result_status', ExaminationAssignment::RESULT_NOT_ACCEPTED),
+        ]);
+
+        if ($request->boolean('include_assignments')) {
+            $examination->load([
+                'assignments.application:id,user_id,reference_number,status,faculty_id,major_id',
+                'assignments.application.user:id,name,email',
+                'assignments.application.personalInfo:id,application_id,full_name_english,full_name_khmer',
+                'assignments.grader:id,name',
+            ]);
+        }
 
         return response()->json([
             'message' => 'Examination retrieved successfully.',
             'data' => $this->formatExamination($examination),
+        ]);
+    }
+
+    public function assignments(Request $request, Examination $examination): JsonResponse
+    {
+        if ($denied = $this->ensureFacultyScope($request, $examination)) {
+            return $denied;
+        }
+
+        $query = $examination->assignments()
+            ->with([
+                'application:id,user_id,reference_number,status,faculty_id,major_id',
+                'application.user:id,name,email',
+                'application.personalInfo:id,application_id,full_name_english,full_name_khmer',
+                'grader:id,name',
+            ])
+            ->orderBy('seat_number')
+            ->orderBy('id');
+
+        if ($resultStatus = $request->query('result_status')) {
+            if ($resultStatus !== 'ALL') {
+                $query->where('result_status', $resultStatus);
+            }
+        }
+
+        if ($attendanceStatus = $request->query('attendance_status')) {
+            if ($attendanceStatus !== 'ALL') {
+                $query->where('attendance_status', $attendanceStatus);
+            }
+        }
+
+        if ($search = trim((string) $request->query('search', ''))) {
+            $query->where(function (Builder $q) use ($search): void {
+                QuerySearch::whereLike($q, 'seat_number', $search);
+                $q->orWhereHas('application', function (Builder $aq) use ($search): void {
+                    QuerySearch::whereLike($aq, 'reference_number', $search);
+                    $aq->orWhereHas('user', function (Builder $uq) use ($search): void {
+                        QuerySearch::whereLike($uq, 'name', $search);
+                        QuerySearch::orWhereLike($uq, 'email', $search);
+                    })->orWhereHas('personalInfo', function (Builder $pq) use ($search): void {
+                        QuerySearch::whereLike($pq, 'full_name_english', $search);
+                        QuerySearch::orWhereLike($pq, 'full_name_khmer', $search);
+                    });
+                });
+            });
+        }
+
+        $perPage = min(max((int) $request->query('per_page', 25), 1), 100);
+        $paginator = $query->paginate($perPage);
+
+        $items = collect($paginator->items())->map(function (ExaminationAssignment $assignment): array {
+            $payload = $assignment->toArray();
+            $payload['result_status_label'] = $assignment->resultStatusLabel();
+
+            return $payload;
+        })->values();
+
+        return response()->json([
+            'message' => 'Examination assignments retrieved successfully.',
+            'data' => $items,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
         ]);
     }
 
@@ -131,6 +214,8 @@ class AdminExaminationController extends Controller
         $examination->update($request->validated());
         $examination->refresh()->load(['faculty:id,name,slug', 'major:id,name,slug', 'creator:id,name'])
             ->loadCount('assignments');
+
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Examination updated successfully.',
@@ -151,6 +236,7 @@ class AdminExaminationController extends Controller
         }
 
         $examination->delete();
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Examination deleted successfully.',
@@ -176,6 +262,10 @@ class AdminExaminationController extends Controller
         $applicationIds = collect($items)->pluck('application_id')->unique()->all();
         $applications = Application::whereIn('id', $applicationIds)->get()->keyBy('id');
 
+        $now = now();
+        $upsertRows = [];
+        $validApplicationIds = [];
+
         foreach ($items as $item) {
             $application = $applications->get($item['application_id']);
             if (! $application) {
@@ -193,31 +283,47 @@ class AdminExaminationController extends Controller
                     'message' => 'You are not authorized to assign applications outside your assigned faculty.',
                 ], 403);
             }
+
+            $validApplicationIds[] = (int) $application->id;
+            $upsertRows[$application->id] = [
+                'application_id' => $application->id,
+                'examination_id' => $examination->id,
+                'seat_number' => $item['seat_number'],
+                'room_number' => $item['room_number'] ?? null,
+                'attendance_status' => ExaminationAssignment::ATTENDANCE_ASSIGNED,
+                'result_status' => ExaminationAssignment::RESULT_PENDING,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
         }
 
-        DB::transaction(function () use ($examination, $items, &$createdOrUpdated) {
-            foreach ($items as $item) {
-                $assignment = ExaminationAssignment::updateOrCreate(
-                    ['application_id' => $item['application_id']],
-                    [
-                        'examination_id' => $examination->id,
-                        'seat_number' => $item['seat_number'],
-                        'room_number' => $item['room_number'] ?? null,
-                    ]
-                );
+        if ($upsertRows !== []) {
+            DB::transaction(function () use ($upsertRows): void {
+                foreach (array_chunk(array_values($upsertRows), 500) as $chunk) {
+                    ExaminationAssignment::upsert(
+                        $chunk,
+                        ['application_id'],
+                        ['examination_id', 'seat_number', 'room_number', 'updated_at']
+                    );
+                }
+            });
+        }
 
-                $createdOrUpdated[] = $assignment;
-            }
-        });
+        $assignments = ExaminationAssignment::query()
+            ->whereIn('application_id', array_values(array_unique($validApplicationIds)))
+            ->with('application:id,reference_number,user_id')
+            ->get();
 
-        $notificationService = app(NotificationService::class);
-        foreach ($createdOrUpdated as $assignment) {
-            $notificationService->notifyExaminationScheduled($assignment);
+        if ($assignments->isNotEmpty()) {
+            NotifyExamScheduledJob::dispatch(
+                examinationId: $examination->id,
+                assignmentIds: $assignments->pluck('id')->all(),
+            );
         }
 
         return response()->json([
             'message' => 'Applicants assigned to examination successfully.',
-            'data' => collect($createdOrUpdated)->map(fn (ExaminationAssignment $a) => $a->fresh(['application:id,reference_number,user_id']))->values(),
+            'data' => $assignments->values(),
         ], 201);
     }
 
@@ -277,6 +383,8 @@ class AdminExaminationController extends Controller
 
         $assignment->refresh()->load(['examination:id,name,academic_year', 'application:id,reference_number,user_id', 'grader:id,name']);
 
+        DashboardCache::bump();
+
         return response()->json([
             'message' => 'Examination scores recorded successfully.',
             'data' => $assignment,
@@ -289,46 +397,54 @@ class AdminExaminationController extends Controller
             return $denied;
         }
 
-        $gradedAssignments = $examination->assignments()
+        $gradedCount = $examination->assignments()
             ->whereNotNull('graded_at')
-            ->get();
+            ->count();
 
-        if ($gradedAssignments->isEmpty()) {
+        if ($gradedCount === 0) {
             return response()->json([
                 'message' => 'Cannot publish results because no graded assignments exist for this examination.',
             ], 422);
         }
 
         $now = now();
-        $newlyPublished = [];
+        $newlyPublishedIds = [];
 
-        DB::transaction(function () use ($examination, $gradedAssignments, $now, &$newlyPublished) {
+        DB::transaction(function () use ($examination, $now, &$newlyPublishedIds): void {
+            $newlyPublishedIds = $examination->assignments()
+                ->whereNotNull('graded_at')
+                ->whereNull('published_at')
+                ->pluck('id')
+                ->all();
+
             $examination->update([
                 'status' => Examination::STATUS_COMPLETED,
                 'results_published_at' => $now,
             ]);
 
-            foreach ($gradedAssignments as $assignment) {
-                $wasUnpublished = $assignment->published_at === null;
-                $assignment->update(['published_at' => $now]);
-
-                if ($wasUnpublished) {
-                    $newlyPublished[] = $assignment->fresh(['examination', 'application']);
-                }
-            }
+            $examination->assignments()
+                ->whereNotNull('graded_at')
+                ->update([
+                    'published_at' => $now,
+                    'updated_at' => $now,
+                ]);
         });
 
-        $notificationService = app(NotificationService::class);
-        foreach ($newlyPublished as $assignment) {
-            $notificationService->notifyExaminationResultsPublished($assignment);
+        if ($newlyPublishedIds !== []) {
+            NotifyExamResultsPublishedJob::dispatch(
+                examinationId: $examination->id,
+                assignmentIds: $newlyPublishedIds,
+            );
         }
+
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Examination results published successfully.',
             'data' => [
                 'examination_id' => $examination->id,
-                'published_count' => $gradedAssignments->count(),
-                'newly_notified_count' => count($newlyPublished),
+                'published_count' => $gradedCount,
+                'newly_notified_count' => count($newlyPublishedIds),
                 'results_published_at' => $now->toIso8601String(),
             ],
         ]);
@@ -336,13 +452,7 @@ class AdminExaminationController extends Controller
 
     private function scopedFacultyId(User $officer): ?int
     {
-        $officer->loadMissing('role');
-
-        if ($officer->role?->name === 'staff' && $officer->faculty_id !== null) {
-            return (int) $officer->faculty_id;
-        }
-
-        return null;
+        return RoleCache::scopedFacultyId($officer);
     }
 
     private function ensureFacultyScope(Request $request, Examination $examination): ?JsonResponse

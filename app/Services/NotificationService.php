@@ -2,14 +2,12 @@
 
 namespace App\Services;
 
+use App\Jobs\NotifyApplicationSubmittedOfficersJob;
+use App\Jobs\SendAdmissionDecisionEmailJob;
 use App\Models\Application;
 use App\Models\ApplicationDocument;
 use App\Models\ExaminationAssignment;
 use App\Models\PortalNotification;
-use App\Models\User;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\Mail;
-use Throwable;
 
 class NotificationService
 {
@@ -41,41 +39,15 @@ class NotificationService
             'action_route' => '/application-status',
         ]);
 
-        // Notify relevant officers (staff assigned to this faculty or unassigned staff + admins)
-        $officers = User::query()
-            ->whereHas('role', fn (Builder $q) => $q->whereIn('name', ['admin', 'staff']))
-            ->where(function (Builder $q) use ($application) {
-                $q->whereHas('role', fn (Builder $rq) => $rq->where('name', 'admin'))
-                    ->orWhereNull('faculty_id');
-
-                if ($application->faculty_id !== null) {
-                    $q->orWhere('faculty_id', $application->faculty_id);
-                }
-            })
-            ->get(['id']);
-
-        $now = now();
-        $rows = $officers->map(fn (User $officer) => [
-            'user_id' => $officer->id,
-            'application_id' => $application->id,
-            'category' => PortalNotification::CATEGORY_ADMISSION,
-            'title' => $isResubmission
-                ? "Application {$ref} has been resubmitted."
-                : "New application {$ref} submitted for review.",
-            'short_description' => "{$studentName} submitted an application for {$majorName}.",
-            'full_message' => $isResubmission
-                ? "Applicant {$studentName} has updated and resubmitted application {$ref} for {$majorName}. Please review the updated information and documents."
-                : "Applicant {$studentName} has submitted a new application ({$ref}) for {$majorName}. It is now ready for review in the applications queue.",
-            'sender_office' => 'University Registration System',
-            'action_label' => 'Review Application',
-            'action_route' => '/officer-applications',
-            'created_at' => $now,
-            'updated_at' => $now,
-        ])->all();
-
-        if (! empty($rows)) {
-            PortalNotification::insert($rows);
-        }
+        // Notify relevant officers asynchronously (chunked in queue worker)
+        NotifyApplicationSubmittedOfficersJob::dispatch(
+            applicationId: $application->id,
+            facultyId: $application->faculty_id ? (int) $application->faculty_id : null,
+            referenceNumber: $ref,
+            studentName: $studentName,
+            majorName: $majorName,
+            isResubmission: $isResubmission,
+        );
     }
 
     public function notifyApplicationUnderReview(Application $application): void
@@ -165,22 +137,17 @@ class NotificationService
 
         $recipientEmail = $application->personalInfo?->email ?: $application->user?->email;
         if ($isApproved && $recipientEmail) {
-            try {
-                $studentName = $application->personalInfo?->full_name_english
-                    ?: $application->user?->name
-                    ?: 'Applicant';
-                Mail::raw(
-                    "Dear {$studentName},\n\n{$fullMessage}\n\nOffice of Admissions",
-                    function ($message) use ($recipientEmail, $ref, $examCode) {
-                        $subject = $examCode
-                            ? "Application Approved ({$ref}) — Exam Code {$examCode}"
-                            : "Application Approved ({$ref})";
-                        $message->to($recipientEmail)->subject($subject);
-                    }
-                );
-            } catch (Throwable) {
-                // Best-effort email delivery (logged via MAIL_MAILER=log in local dev)
-            }
+            $studentName = $application->personalInfo?->full_name_english
+                ?: $application->user?->name
+                ?: 'Applicant';
+
+            SendAdmissionDecisionEmailJob::dispatch(
+                recipientEmail: $recipientEmail,
+                studentName: $studentName,
+                referenceNumber: $ref,
+                examCode: $examCode,
+                fullMessage: $fullMessage,
+            );
         }
     }
 

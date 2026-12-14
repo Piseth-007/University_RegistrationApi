@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Application;
 use App\Models\ExaminationAssignment;
+use App\Support\QuerySearch;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -27,16 +28,14 @@ class ExaminationController extends Controller
             ->latest('id');
 
         if ($reference = trim((string) $request->query('reference_number', ''))) {
-            $like = '%'.strtolower($reference).'%';
-            $query->whereHas('application', fn (Builder $q) => $q->whereRaw('LOWER(reference_number) LIKE ?', [$like]));
+            $query->whereHas('application', fn (Builder $q) => QuerySearch::whereLike($q, 'reference_number', $reference));
         }
 
         if ($search = trim((string) $request->query('search', ''))) {
-            $like = '%'.strtolower($search).'%';
-            $query->whereHas('application', function (Builder $q) use ($like) {
-                $q->whereRaw('LOWER(reference_number) LIKE ?', [$like])
-                    ->orWhereHas('personalInfo', fn (Builder $pq) => $pq->whereRaw('LOWER(full_name_english) LIKE ?', [$like]))
-                    ->orWhereHas('user', fn (Builder $uq) => $uq->whereRaw('LOWER(name) LIKE ?', [$like]));
+            $query->whereHas('application', function (Builder $q) use ($search) {
+                QuerySearch::whereLike($q, 'reference_number', $search);
+                $q->orWhereHas('personalInfo', fn (Builder $pq) => QuerySearch::whereLike($pq, 'full_name_english', $search))
+                    ->orWhereHas('user', fn (Builder $uq) => QuerySearch::whereLike($uq, 'name', $search));
             });
         }
 
@@ -111,7 +110,7 @@ class ExaminationController extends Controller
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
-        ]);
+        ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     public function studentExamination(Request $request, Application $application): JsonResponse

@@ -8,6 +8,9 @@ use App\Http\Requests\Admin\UpdateAdminUserRequest;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\AuditLogService;
+use App\Support\DashboardCache;
+use App\Support\QuerySearch;
+use App\Support\RoleCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -39,31 +42,19 @@ class AdminUserController extends Controller
         }
 
         if ($search = trim((string) $request->query('search', ''))) {
-            $like = '%'.strtolower($search).'%';
-            $query->where(function (Builder $q) use ($like) {
-                $q->whereRaw('LOWER(name) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(email) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(COALESCE(phone, \'\')) LIKE ?', [$like]);
+            $query->where(function (Builder $q) use ($search) {
+                QuerySearch::whereLike($q, 'name', $search);
+                QuerySearch::orWhereLike($q, 'email', $search);
+                QuerySearch::orWhereLike($q, 'phone', $search);
             });
         }
 
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
         $paginator = $query->paginate($perPage);
 
-        $roleCounts = User::query()
-            ->join('roles', 'users.role_id', '=', 'roles.id')
-            ->selectRaw('roles.name as role_name, COUNT(users.id) as aggregate')
-            ->groupBy('roles.name')
-            ->pluck('aggregate', 'role_name');
-
-        return response()->json([
+        $includeSummary = filter_var($request->query('include_summary', '1'), FILTER_VALIDATE_BOOLEAN);
+        $response = [
             'message' => 'Users retrieved successfully.',
-            'summary' => [
-                'total' => (int) $roleCounts->sum(),
-                'admin' => (int) ($roleCounts['admin'] ?? 0),
-                'staff' => (int) ($roleCounts['staff'] ?? 0),
-                'student' => (int) ($roleCounts['student'] ?? 0),
-            ],
             'data' => $paginator->items(),
             'meta' => [
                 'current_page' => $paginator->currentPage(),
@@ -71,7 +62,24 @@ class AdminUserController extends Controller
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
-        ]);
+        ];
+
+        if ($includeSummary) {
+            $roleCounts = User::query()
+                ->join('roles', 'users.role_id', '=', 'roles.id')
+                ->selectRaw('roles.name as role_name, COUNT(users.id) as aggregate')
+                ->groupBy('roles.name')
+                ->pluck('aggregate', 'role_name');
+
+            $response['summary'] = [
+                'total' => (int) $roleCounts->sum(),
+                'admin' => (int) ($roleCounts['admin'] ?? 0),
+                'staff' => (int) ($roleCounts['staff'] ?? 0),
+                'student' => (int) ($roleCounts['student'] ?? 0),
+            ];
+        }
+
+        return response()->json($response);
     }
 
     public function store(StoreAdminUserRequest $request): JsonResponse
@@ -82,6 +90,9 @@ class AdminUserController extends Controller
             ['name' => $validated['role']],
             ['description' => ucfirst($validated['role'])]
         );
+        if ($role->wasRecentlyCreated) {
+            RoleCache::forget();
+        }
 
         $user = User::create([
             'name' => $validated['name'],
@@ -104,6 +115,8 @@ class AdminUserController extends Controller
             ['role' => $role->name, 'faculty_id' => $user->faculty_id],
             $request
         );
+
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'User created successfully.',
@@ -175,6 +188,8 @@ class AdminUserController extends Controller
             $request
         );
 
+        DashboardCache::bump();
+
         return response()->json([
             'message' => 'User updated successfully.',
             'data' => $user,
@@ -203,6 +218,8 @@ class AdminUserController extends Controller
             [],
             $request
         );
+
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'User deleted successfully.',

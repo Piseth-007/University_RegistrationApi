@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Notification\StoreAnnouncementRequest;
+use App\Jobs\BroadcastAnnouncementJob;
 use App\Models\PortalNotification;
 use App\Models\User;
+use App\Support\QuerySearch;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -40,44 +42,47 @@ class NotificationController extends Controller
         }
 
         if ($search = trim((string) $request->query('search', ''))) {
-            $like = '%'.strtolower($search).'%';
-            $query->where(function (Builder $q) use ($like) {
-                $q->whereRaw('LOWER(title) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(short_description) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(full_message) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(sender_office) LIKE ?', [$like]);
+            $query->where(function (Builder $q) use ($search) {
+                QuerySearch::whereLike($q, 'title', $search);
+                QuerySearch::orWhereLike($q, 'short_description', $search);
+                QuerySearch::orWhereLike($q, 'full_message', $search);
+                QuerySearch::orWhereLike($q, 'sender_office', $search);
             });
         }
 
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
         $paginator = $query->paginate($perPage);
 
-        $categoryCounts = (clone $baseQuery)
-            ->selectRaw('category, COUNT(*) as aggregate')
-            ->groupBy('category')
-            ->pluck('aggregate', 'category');
+        $includeSummary = filter_var($request->query('include_summary', '1'), FILTER_VALIDATE_BOOLEAN);
+        $summary = null;
 
-        $unreadCount = (clone $baseQuery)->whereNull('read_at')->count();
+        if ($includeSummary) {
+            $categoryCounts = (clone $baseQuery)
+                ->selectRaw('category, COUNT(*) as aggregate')
+                ->groupBy('category')
+                ->pluck('aggregate', 'category');
 
-        $summary = [
-            'total' => (int) $categoryCounts->sum(),
-            'unread_count' => $unreadCount,
-            'by_category' => [
-                'admission' => (int) ($categoryCounts[PortalNotification::CATEGORY_ADMISSION] ?? 0),
-                'documents' => (int) ($categoryCounts[PortalNotification::CATEGORY_DOCUMENTS] ?? 0),
-                'examination' => (int) ($categoryCounts[PortalNotification::CATEGORY_EXAMINATION] ?? 0),
-                'results' => (int) ($categoryCounts[PortalNotification::CATEGORY_RESULTS] ?? 0),
-                'announcement' => (int) ($categoryCounts[PortalNotification::CATEGORY_ANNOUNCEMENT] ?? 0),
-            ],
-        ];
+            $unreadCount = (clone $baseQuery)->whereNull('read_at')->count();
+
+            $summary = [
+                'total' => (int) $categoryCounts->sum(),
+                'unread_count' => $unreadCount,
+                'by_category' => [
+                    'admission' => (int) ($categoryCounts[PortalNotification::CATEGORY_ADMISSION] ?? 0),
+                    'documents' => (int) ($categoryCounts[PortalNotification::CATEGORY_DOCUMENTS] ?? 0),
+                    'examination' => (int) ($categoryCounts[PortalNotification::CATEGORY_EXAMINATION] ?? 0),
+                    'results' => (int) ($categoryCounts[PortalNotification::CATEGORY_RESULTS] ?? 0),
+                    'announcement' => (int) ($categoryCounts[PortalNotification::CATEGORY_ANNOUNCEMENT] ?? 0),
+                ],
+            ];
+        }
 
         $items = collect($paginator->items())
             ->map(fn (PortalNotification $notification) => $this->formatNotification($notification))
             ->values();
 
-        return response()->json([
+        $response = [
             'message' => 'Notifications retrieved successfully.',
-            'summary' => $summary,
             'data' => $items,
             'meta' => [
                 'current_page' => $paginator->currentPage(),
@@ -85,7 +90,13 @@ class NotificationController extends Controller
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
-        ]);
+        ];
+
+        if ($summary !== null) {
+            $response['summary'] = $summary;
+        }
+
+        return response()->json($response);
     }
 
     public function show(Request $request, PortalNotification $notification): JsonResponse
@@ -156,10 +167,14 @@ class NotificationController extends Controller
         $targetQuery = User::query()
             ->whereHas('role', fn (Builder $q) => $q->where('name', 'student'));
 
+        $explicitUserIds = null;
+        $facultyId = null;
+
         if (! empty($validated['user_ids'])) {
-            $targetQuery->whereIn('id', $validated['user_ids']);
+            $explicitUserIds = array_values(array_unique(array_map('intval', $validated['user_ids'])));
+            $targetQuery->whereIn('id', $explicitUserIds);
         } else {
-            $facultyId = $validated['faculty_id'] ?? null;
+            $facultyId = isset($validated['faculty_id']) ? (int) $validated['faculty_id'] : null;
 
             if ($officer->role?->name === 'staff' && $officer->faculty_id !== null) {
                 $facultyId = (int) $officer->faculty_id;
@@ -170,35 +185,31 @@ class NotificationController extends Controller
             }
         }
 
-        $recipientIds = $targetQuery->pluck('id');
+        $recipientsCount = $targetQuery->count();
 
-        $now = now();
         $category = $validated['category'] ?? PortalNotification::CATEGORY_ANNOUNCEMENT;
         $senderOffice = $validated['sender_office'] ?? 'Office of the University Registrar';
 
-        $rows = $recipientIds->map(fn (int $userId) => [
-            'user_id' => $userId,
-            'application_id' => null,
-            'category' => $category,
-            'title' => $validated['title'],
-            'short_description' => $validated['short_description'],
-            'full_message' => $validated['full_message'],
-            'sender_office' => $senderOffice,
-            'action_label' => $validated['action_label'] ?? null,
-            'action_route' => $validated['action_route'] ?? null,
-            'read_at' => null,
-            'created_at' => $now,
-            'updated_at' => $now,
-        ])->all();
-
-        if (! empty($rows)) {
-            PortalNotification::insert($rows);
+        if ($recipientsCount > 0) {
+            BroadcastAnnouncementJob::dispatch(
+                userIds: $explicitUserIds,
+                facultyId: $facultyId,
+                payload: [
+                    'category' => $category,
+                    'title' => $validated['title'],
+                    'short_description' => $validated['short_description'],
+                    'full_message' => $validated['full_message'],
+                    'sender_office' => $senderOffice,
+                    'action_label' => $validated['action_label'] ?? null,
+                    'action_route' => $validated['action_route'] ?? null,
+                ],
+            );
         }
 
         return response()->json([
             'message' => 'Announcement broadcast successfully.',
             'data' => [
-                'recipients_count' => count($rows),
+                'recipients_count' => $recipientsCount,
                 'category' => $category,
                 'title' => $validated['title'],
             ],

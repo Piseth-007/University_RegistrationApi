@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Services\SequenceService;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -135,11 +137,9 @@ class Application extends Model
         return $this->faculty_id !== null && $this->major_id !== null;
     }
 
-    public function uploadedRequiredDocumentTypesCount(): int
+    public function uploadedRequiredDocumentTypesCount(?EloquentCollection $documents = null): int
     {
-        $documents = $this->relationLoaded('documents')
-            ? $this->documents
-            : $this->documents()->get();
+        $documents ??= $this->resolveDocumentsForProgress();
 
         return $documents
             ->whereIn('document_type', ApplicationDocument::REQUIRED_TYPES)
@@ -157,11 +157,9 @@ class Application extends Model
         return $this->uploadedRequiredDocumentTypesCount() >= count(ApplicationDocument::REQUIRED_TYPES);
     }
 
-    public function hasValidPaymentReceipt(): bool
+    public function hasValidPaymentReceipt(?EloquentCollection $documents = null): bool
     {
-        $documents = $this->relationLoaded('documents')
-            ? $this->documents
-            : $this->documents()->get();
+        $documents ??= $this->resolveDocumentsForProgress();
 
         return $documents
             ->where('document_type', ApplicationDocument::TYPE_PAYMENT_RECEIPT)
@@ -172,23 +170,25 @@ class Application extends Model
             ->isNotEmpty();
     }
 
-    public function isPaymentCompleted(): bool
+    public function isPaymentCompleted(?bool $hasValidReceipt = null): bool
     {
         return ! blank($this->payment_method)
             && ! blank($this->payment_reference)
             && $this->payment_status !== self::PAYMENT_REJECTED
-            && $this->hasValidPaymentReceipt();
+            && ($hasValidReceipt ?? $this->hasValidPaymentReceipt());
     }
 
     public function getStepProgress(): array
     {
+        $documents = $this->resolveDocumentsForProgress();
         $personalComplete = $this->personalInfo?->isComplete() ?? false;
         $academicComplete = $this->academicBackground?->isComplete() ?? false;
         $programComplete = $this->isProgramSelected();
         $requiredDocsTotal = count(ApplicationDocument::REQUIRED_TYPES);
-        $uploadedRequiredDocs = $this->uploadedRequiredDocumentTypesCount();
+        $uploadedRequiredDocs = $this->uploadedRequiredDocumentTypesCount($documents);
         $documentsComplete = $uploadedRequiredDocs >= $requiredDocsTotal;
-        $paymentComplete = $this->isPaymentCompleted();
+        $hasValidReceipt = $this->hasValidPaymentReceipt($documents);
+        $paymentComplete = $this->isPaymentCompleted($hasValidReceipt);
         $submitted = $this->status !== self::STATUS_DRAFT;
 
         $completedSteps = (int) $personalComplete
@@ -203,7 +203,7 @@ class Application extends Model
             'program_selection_completed' => $programComplete,
             'documents_completed' => $documentsComplete,
             'payment_completed' => $paymentComplete,
-            'payment_receipt_uploaded' => $this->hasValidPaymentReceipt(),
+            'payment_receipt_uploaded' => $hasValidReceipt,
             'uploaded_required_documents_count' => $uploadedRequiredDocs,
             'required_documents_count' => $requiredDocsTotal,
             'submitted' => $submitted,
@@ -212,6 +212,21 @@ class Application extends Model
             'total_steps' => 5,
             'completion_percentage' => (int) round(($completedSteps / 5) * 100),
         ];
+    }
+
+    private function resolveDocumentsForProgress(): EloquentCollection
+    {
+        if ($this->relationLoaded('documents')) {
+            return $this->documents;
+        }
+
+        $documents = $this->documents()
+            ->select(['id', 'application_id', 'document_type', 'status'])
+            ->get();
+
+        $this->setRelation('documents', $documents);
+
+        return $documents;
     }
 
     public function statusLabel(): string
@@ -310,21 +325,28 @@ class Application extends Model
     {
         $yearPrefix = $academicYear ? substr(preg_replace('/\D/', '', $academicYear) ?: (string) now()->year, 0, 4) : (string) now()->year;
         $prefix = "APP-{$yearPrefix}-";
+        $sequence = app(SequenceService::class);
 
-        $latest = static::query()
-            ->where('reference_number', 'like', "{$prefix}%")
-            ->orderByDesc('id')
-            ->value('reference_number');
+        $seedResolver = static function () use ($prefix): int {
+            $latest = static::query()
+                ->where('reference_number', 'like', "{$prefix}%")
+                ->orderByDesc('reference_number')
+                ->value('reference_number');
 
-        $nextNumber = 1;
-        if ($latest && preg_match('/(\d+)$/', $latest, $matches)) {
-            $nextNumber = ((int) $matches[1]) + 1;
-        }
+            if ($latest && preg_match('/(\d+)$/', $latest, $matches)) {
+                return (int) $matches[1];
+            }
 
-        do {
+            return 0;
+        };
+
+        $nextNumber = $sequence->next("app_ref:{$yearPrefix}", $seedResolver);
+        $candidate = sprintf('%s%05d', $prefix, $nextNumber);
+
+        while (static::query()->where('reference_number', $candidate)->exists()) {
+            $nextNumber = $sequence->next("app_ref:{$yearPrefix}", $seedResolver);
             $candidate = sprintf('%s%05d', $prefix, $nextNumber);
-            $nextNumber++;
-        } while (static::query()->where('reference_number', $candidate)->exists());
+        }
 
         return $candidate;
     }
@@ -342,21 +364,28 @@ class Application extends Model
             ? substr(preg_replace('/\D/', '', $academicYear) ?: (string) now()->year, 0, 4)
             : (string) now()->year;
         $prefix = "EX-{$yearPrefix}-";
+        $sequence = app(SequenceService::class);
 
-        $latest = static::query()
-            ->where('exam_code', 'like', "{$prefix}%")
-            ->orderByDesc('exam_code')
-            ->value('exam_code');
+        $seedResolver = static function () use ($prefix): int {
+            $latest = static::query()
+                ->where('exam_code', 'like', "{$prefix}%")
+                ->orderByDesc('exam_code')
+                ->value('exam_code');
 
-        $nextNumber = 1;
-        if ($latest && preg_match('/(\d+)$/', $latest, $matches)) {
-            $nextNumber = ((int) $matches[1]) + 1;
-        }
+            if ($latest && preg_match('/(\d+)$/', $latest, $matches)) {
+                return (int) $matches[1];
+            }
 
-        do {
+            return 0;
+        };
+
+        $nextNumber = $sequence->next("exam_code:{$yearPrefix}", $seedResolver);
+        $candidate = sprintf('%s%05d', $prefix, $nextNumber);
+
+        while (static::query()->where('exam_code', $candidate)->exists()) {
+            $nextNumber = $sequence->next("exam_code:{$yearPrefix}", $seedResolver);
             $candidate = sprintf('%s%05d', $prefix, $nextNumber);
-            $nextNumber++;
-        } while (static::query()->where('exam_code', $candidate)->exists());
+        }
 
         return $candidate;
     }

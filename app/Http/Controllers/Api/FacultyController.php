@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Faculty\StoreFacultyRequest;
 use App\Http\Requests\Faculty\UpdateFacultyRequest;
 use App\Models\Faculty;
+use App\Support\DashboardCache;
+use App\Support\QuerySearch;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -46,7 +48,7 @@ class FacultyController extends Controller
             return response()->json([
                 'message' => 'Faculties retrieved successfully.',
                 'data' => $faculties,
-            ]);
+            ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
         }
 
         $query = Faculty::query()
@@ -62,9 +64,9 @@ class FacultyController extends Controller
 
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', "%{$search}%")
-                    ->orWhere('short_name', 'ilike', "%{$search}%")
-                    ->orWhere('description', 'ilike', "%{$search}%");
+                QuerySearch::whereLike($q, 'name', $search);
+                QuerySearch::orWhereLike($q, 'short_name', $search);
+                QuerySearch::orWhereLike($q, 'description', $search);
             });
         }
 
@@ -102,7 +104,7 @@ class FacultyController extends Controller
         return response()->json([
             'message' => 'Faculty retrieved successfully.',
             'data' => $cached,
-        ]);
+        ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     public function store(StoreFacultyRequest $request): JsonResponse
@@ -115,6 +117,8 @@ class FacultyController extends Controller
 
         $faculty = Faculty::create($validated);
         Cache::forget(self::CACHE_KEY_ACTIVE);
+        MajorController::bumpCatalogVersion();
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Faculty created successfully.',
@@ -133,7 +137,8 @@ class FacultyController extends Controller
         $faculty->update($validated);
         Cache::forget(self::CACHE_KEY_ACTIVE);
         Cache::forget("catalog:faculty:{$faculty->id}");
-        Cache::forget('catalog:majors:active');
+        MajorController::bumpCatalogVersion();
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Faculty updated successfully.',
@@ -164,7 +169,8 @@ class FacultyController extends Controller
         $faculty->delete();
         Cache::forget(self::CACHE_KEY_ACTIVE);
         Cache::forget("catalog:faculty:{$facultyId}");
-        Cache::forget('catalog:majors:active');
+        MajorController::bumpCatalogVersion();
+        DashboardCache::bump();
 
         return response()->json([
             'message' => 'Faculty deleted successfully.',

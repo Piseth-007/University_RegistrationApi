@@ -14,6 +14,7 @@ use App\Models\ApplicationDocument;
 use App\Models\Major;
 use App\Services\BakongKhqrService;
 use App\Services\NotificationService;
+use App\Support\DashboardCache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -72,65 +73,77 @@ class ApplicationController extends Controller
         }
 
         $copiedFromPrevious = false;
+        $preparedDocuments = [];
+        $copiedFilesForCleanup = [];
 
-        $application = DB::transaction(function () use ($user, $academicYear, $sourceApplication, &$copiedFromPrevious) {
-            $application = Application::create([
-                'user_id' => $user->id,
-                'reference_number' => Application::generateReferenceNumber($academicYear),
-                'academic_year' => $academicYear,
-                'status' => Application::STATUS_DRAFT,
-            ]);
+        // Perform storage I/O outside DB::transaction so R2/disk copies never hold DB locks open
+        if ($sourceApplication && $sourceApplication->documents->isNotEmpty()) {
+            foreach ($sourceApplication->documents as $sourceDoc) {
+                if ($sourceDoc->document_type === ApplicationDocument::TYPE_PAYMENT_RECEIPT) {
+                    continue;
+                }
+                if (in_array($sourceDoc->status, [
+                    ApplicationDocument::STATUS_REJECTED,
+                    ApplicationDocument::STATUS_NEEDS_REPLACEMENT,
+                ], true)) {
+                    continue;
+                }
 
-            if ($sourceApplication?->personalInfo) {
-                $personalData = collect($sourceApplication->personalInfo->toArray())
-                    ->except(['id', 'application_id', 'created_at', 'updated_at'])
-                    ->all();
-                $personalData['email'] = $personalData['email'] ?: $user->email;
-                $application->personalInfo()->create($personalData);
-                $copiedFromPrevious = true;
-            } else {
-                $application->personalInfo()->create([
-                    'email' => $user->email,
+                $disk = $sourceDoc->disk ?: (string) config('filesystems.documents_disk', 'local');
+                $newPath = $sourceDoc->file_path;
+                if ($sourceDoc->file_path && Storage::disk($disk)->exists($sourceDoc->file_path)) {
+                    $ext = pathinfo($sourceDoc->file_path, PATHINFO_EXTENSION);
+                    $targetPath = "applications/user-{$user->id}/documents/".Str::random(32).($ext ? ".{$ext}" : '');
+                    if (Storage::disk($disk)->copy($sourceDoc->file_path, $targetPath)) {
+                        $newPath = $targetPath;
+                        $copiedFilesForCleanup[] = ['disk' => $disk, 'path' => $targetPath];
+                    }
+                }
+
+                $preparedDocuments[] = [
+                    'document_type' => $sourceDoc->document_type,
+                    'original_name' => $sourceDoc->original_name,
+                    'file_path' => $newPath,
+                    'disk' => $disk,
+                    'mime_type' => $sourceDoc->mime_type,
+                    'file_size' => $sourceDoc->file_size,
+                ];
+            }
+        }
+
+        try {
+            $application = DB::transaction(function () use ($user, $academicYear, $sourceApplication, $preparedDocuments, &$copiedFromPrevious) {
+                $application = Application::create([
+                    'user_id' => $user->id,
+                    'reference_number' => Application::generateReferenceNumber($academicYear),
+                    'academic_year' => $academicYear,
+                    'status' => Application::STATUS_DRAFT,
                 ]);
-            }
 
-            if ($sourceApplication?->academicBackground) {
-                $academicData = collect($sourceApplication->academicBackground->toArray())
-                    ->except(['id', 'application_id', 'created_at', 'updated_at'])
-                    ->all();
-                $application->academicBackground()->create($academicData);
-                $copiedFromPrevious = true;
-            }
+                if ($sourceApplication?->personalInfo) {
+                    $personalData = collect($sourceApplication->personalInfo->toArray())
+                        ->except(['id', 'application_id', 'created_at', 'updated_at'])
+                        ->all();
+                    $personalData['email'] = $personalData['email'] ?: $user->email;
+                    $application->personalInfo()->create($personalData);
+                    $copiedFromPrevious = true;
+                } else {
+                    $application->personalInfo()->create([
+                        'email' => $user->email,
+                    ]);
+                }
 
-            if ($sourceApplication && $sourceApplication->documents->isNotEmpty()) {
-                foreach ($sourceApplication->documents as $sourceDoc) {
-                    if ($sourceDoc->document_type === ApplicationDocument::TYPE_PAYMENT_RECEIPT) {
-                        continue;
-                    }
-                    if (in_array($sourceDoc->status, [
-                        ApplicationDocument::STATUS_REJECTED,
-                        ApplicationDocument::STATUS_NEEDS_REPLACEMENT,
-                    ], true)) {
-                        continue;
-                    }
+                if ($sourceApplication?->academicBackground) {
+                    $academicData = collect($sourceApplication->academicBackground->toArray())
+                        ->except(['id', 'application_id', 'created_at', 'updated_at'])
+                        ->all();
+                    $application->academicBackground()->create($academicData);
+                    $copiedFromPrevious = true;
+                }
 
-                    $disk = $sourceDoc->disk ?: (string) config('filesystems.documents_disk', 'local');
-                    $newPath = $sourceDoc->file_path;
-                    if ($sourceDoc->file_path && Storage::disk($disk)->exists($sourceDoc->file_path)) {
-                        $ext = pathinfo($sourceDoc->file_path, PATHINFO_EXTENSION);
-                        $targetPath = "applications/{$application->id}/documents/".Str::random(32).($ext ? ".{$ext}" : '');
-                        if (Storage::disk($disk)->copy($sourceDoc->file_path, $targetPath)) {
-                            $newPath = $targetPath;
-                        }
-                    }
-
+                foreach ($preparedDocuments as $docData) {
                     $newDoc = $application->documents()->create([
-                        'document_type' => $sourceDoc->document_type,
-                        'original_name' => $sourceDoc->original_name,
-                        'file_path' => $newPath,
-                        'disk' => $disk,
-                        'mime_type' => $sourceDoc->mime_type,
-                        'file_size' => $sourceDoc->file_size,
+                        ...$docData,
                         'status' => ApplicationDocument::STATUS_PENDING,
                     ]);
 
@@ -144,20 +157,25 @@ class ApplicationController extends Controller
 
                     $copiedFromPrevious = true;
                 }
+
+                $application->statusHistories()->create([
+                    'from_status' => null,
+                    'to_status' => Application::STATUS_DRAFT,
+                    'activity' => 'Application created',
+                    'description' => $copiedFromPrevious && $sourceApplication
+                        ? "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year with details copied from {$sourceApplication->reference_number}."
+                        : "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year.",
+                    'updated_by' => $user->id,
+                ]);
+
+                return $application;
+            });
+        } catch (\Throwable $e) {
+            foreach ($copiedFilesForCleanup as $copied) {
+                Storage::disk($copied['disk'])->delete($copied['path']);
             }
-
-            $application->statusHistories()->create([
-                'from_status' => null,
-                'to_status' => Application::STATUS_DRAFT,
-                'activity' => 'Application created',
-                'description' => $copiedFromPrevious && $sourceApplication
-                    ? "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year with details copied from {$sourceApplication->reference_number}."
-                    : "Application draft {$application->reference_number} initialized for the {$academicYear} Academic Year.",
-                'updated_by' => $user->id,
-            ]);
-
-            return $application;
-        });
+            throw $e;
+        }
 
         $application->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name']);
 
@@ -221,7 +239,13 @@ class ApplicationController extends Controller
             $data,
         );
 
-        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground']);
+        $application->load([
+            'faculty',
+            'major',
+            'personalInfo',
+            'academicBackground',
+            'documents:id,application_id,document_type,original_name,status,file_size,rejection_reason,created_at',
+        ]);
 
         return response()->json([
             'message' => $request->boolean('save_as_draft')
@@ -248,7 +272,13 @@ class ApplicationController extends Controller
             $data,
         );
 
-        $application->load(['faculty', 'major', 'personalInfo', 'academicBackground']);
+        $application->load([
+            'faculty',
+            'major',
+            'personalInfo',
+            'academicBackground',
+            'documents:id,application_id,document_type,original_name,status,file_size,rejection_reason,created_at',
+        ]);
 
         return response()->json([
             'message' => $request->boolean('save_as_draft')
@@ -467,6 +497,7 @@ class ApplicationController extends Controller
 
         $application->refresh()->load(['faculty', 'major', 'personalInfo', 'academicBackground', 'documents', 'examinationAssignment.examination', 'statusHistories.actor:id,name']);
 
+        DashboardCache::bump();
         app(NotificationService::class)->notifyApplicationSubmitted(
             $application,
             $nextStatus === Application::STATUS_RESUBMITTED

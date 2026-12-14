@@ -8,6 +8,9 @@ use App\Models\Application;
 use App\Models\ApplicationDocument;
 use App\Models\User;
 use App\Services\NotificationService;
+use App\Support\DashboardCache;
+use App\Support\QuerySearch;
+use App\Support\RoleCache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -68,45 +71,50 @@ class AdminDocumentVerificationController extends Controller
         }
 
         if ($search = trim((string) $request->query('search', ''))) {
-            $like = '%'.strtolower($search).'%';
-            $query->where(function ($q) use ($like) {
-                $q->whereRaw('LOWER(original_name) LIKE ?', [$like])
-                    ->orWhereHas('application', function ($aq) use ($like) {
-                        $aq->whereRaw('LOWER(reference_number) LIKE ?', [$like])
-                            ->orWhereHas('user', function ($uq) use ($like) {
-                                $uq->whereRaw('LOWER(name) LIKE ?', [$like])
-                                    ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
-                            })
-                            ->orWhereHas('personalInfo', function ($pq) use ($like) {
-                                $pq->whereRaw('LOWER(full_name_english) LIKE ?', [$like]);
-                            });
+            $query->where(function ($q) use ($search) {
+                QuerySearch::whereLike($q, 'original_name', $search);
+                $q->orWhereHas('application', function ($aq) use ($search) {
+                    QuerySearch::whereLike($aq, 'reference_number', $search);
+                    $aq->orWhereHas('user', function ($uq) use ($search) {
+                        QuerySearch::whereLike($uq, 'name', $search);
+                        QuerySearch::orWhereLike($uq, 'email', $search);
+                    })->orWhereHas('personalInfo', function ($pq) use ($search) {
+                        QuerySearch::whereLike($pq, 'full_name_english', $search);
                     });
+                });
             });
         }
 
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
         $paginator = $query->paginate($perPage);
 
-        $statusCounts = (clone $baseQuery)
-            ->selectRaw('status, COUNT(*) as aggregate')
-            ->groupBy('status')
-            ->pluck('aggregate', 'status');
+        $includeSummary = filter_var($request->query('include_summary', '1'), FILTER_VALIDATE_BOOLEAN);
+        $summary = null;
 
-        $summary = [
-            'total' => (int) $statusCounts->sum(),
-            'pending' => (int) ($statusCounts[ApplicationDocument::STATUS_PENDING] ?? 0),
-            'verified' => (int) ($statusCounts[ApplicationDocument::STATUS_VERIFIED] ?? 0),
-            'rejected' => (int) ($statusCounts[ApplicationDocument::STATUS_REJECTED] ?? 0),
-            'needs_replacement' => (int) ($statusCounts[ApplicationDocument::STATUS_NEEDS_REPLACEMENT] ?? 0),
-        ];
+        if ($includeSummary) {
+            $statusCounts = ApplicationDocument::query()
+                ->join('applications', 'application_documents.application_id', '=', 'applications.id')
+                ->where('applications.status', '!=', Application::STATUS_DRAFT)
+                ->when($scopedFacultyId !== null, fn ($q) => $q->where('applications.faculty_id', $scopedFacultyId))
+                ->selectRaw('application_documents.status, COUNT(*) as aggregate')
+                ->groupBy('application_documents.status')
+                ->pluck('aggregate', 'status');
+
+            $summary = [
+                'total' => (int) $statusCounts->sum(),
+                'pending' => (int) ($statusCounts[ApplicationDocument::STATUS_PENDING] ?? 0),
+                'verified' => (int) ($statusCounts[ApplicationDocument::STATUS_VERIFIED] ?? 0),
+                'rejected' => (int) ($statusCounts[ApplicationDocument::STATUS_REJECTED] ?? 0),
+                'needs_replacement' => (int) ($statusCounts[ApplicationDocument::STATUS_NEEDS_REPLACEMENT] ?? 0),
+            ];
+        }
 
         $items = collect($paginator->items())
             ->map(fn (ApplicationDocument $doc) => $this->formatDocument($doc))
             ->values();
 
-        return response()->json([
+        $response = [
             'message' => 'Documents retrieved successfully.',
-            'summary' => $summary,
             'data' => $items,
             'meta' => [
                 'current_page' => $paginator->currentPage(),
@@ -114,7 +122,13 @@ class AdminDocumentVerificationController extends Controller
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
-        ]);
+        ];
+
+        if ($summary !== null) {
+            $response['summary'] = $summary;
+        }
+
+        return response()->json($response);
     }
 
     public function show(Request $request, ApplicationDocument $document): JsonResponse
@@ -246,6 +260,7 @@ class AdminDocumentVerificationController extends Controller
             'histories.actor:id,name',
         ]);
 
+        DashboardCache::bump();
         app(NotificationService::class)->notifyDocumentVerified($document);
 
         return response()->json([
@@ -256,13 +271,7 @@ class AdminDocumentVerificationController extends Controller
 
     private function scopedFacultyId(User $officer): ?int
     {
-        $officer->loadMissing('role');
-
-        if ($officer->role?->name === 'staff' && $officer->faculty_id !== null) {
-            return (int) $officer->faculty_id;
-        }
-
-        return null;
+        return RoleCache::scopedFacultyId($officer);
     }
 
     private function ensureFacultyScope(Request $request, ApplicationDocument $document): ?JsonResponse

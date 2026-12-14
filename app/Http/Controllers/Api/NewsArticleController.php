@@ -4,15 +4,34 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\NewsArticle;
+use App\Support\QuerySearch;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class NewsArticleController extends Controller
 {
+    private const LIST_COLUMNS = [
+        'id',
+        'slug',
+        'title',
+        'category',
+        'summary',
+        'image_url',
+        'author_office',
+        'is_featured',
+        'is_published',
+        'published_at',
+        'created_at',
+        'updated_at',
+    ];
+
     public function index(Request $request): JsonResponse
     {
+        $columns = $request->boolean('include_content') ? ['*'] : self::LIST_COLUMNS;
+
         $query = NewsArticle::query()
+            ->select($columns)
             ->where('is_published', true)
             ->latest('published_at')
             ->latest('id');
@@ -28,11 +47,10 @@ class NewsArticleController extends Controller
         }
 
         if ($search = trim((string) $request->query('search', ''))) {
-            $like = '%'.strtolower($search).'%';
-            $query->where(function (Builder $q) use ($like) {
-                $q->whereRaw('LOWER(title) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(summary) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(content) LIKE ?', [$like]);
+            $query->where(function (Builder $q) use ($search) {
+                QuerySearch::whereLike($q, 'title', $search);
+                QuerySearch::orWhereLike($q, 'summary', $search);
+                QuerySearch::orWhereLike($q, 'content', $search);
             });
         }
 
@@ -48,7 +66,7 @@ class NewsArticleController extends Controller
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
-        ]);
+        ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     public function show(NewsArticle $article): JsonResponse
@@ -62,7 +80,7 @@ class NewsArticleController extends Controller
         return response()->json([
             'message' => 'News article retrieved successfully.',
             'data' => $article,
-        ]);
+        ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     public function store(Request $request): JsonResponse

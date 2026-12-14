@@ -15,10 +15,15 @@ use App\Models\PortalNotification;
 use App\Models\SupportTicket;
 use App\Models\User;
 use App\Services\NotificationService;
+use App\Services\SequenceService;
+use App\Support\DashboardCache;
+use App\Support\QuerySearch;
+use App\Support\RoleCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class AdminApplicationController extends Controller
@@ -27,147 +32,161 @@ class AdminApplicationController extends Controller
     {
         $officer = $request->user();
         $scopedFacultyId = $this->scopedFacultyId($officer);
+        $academicYear = $request->query('academic_year');
+        $normalizedYear = ($academicYear && $academicYear !== 'ALL') ? (string) $academicYear : 'ALL';
 
-        $appBaseQuery = Application::query()
-            ->where('status', '!=', Application::STATUS_DRAFT);
-        if ($scopedFacultyId !== null) {
-            $appBaseQuery->where('faculty_id', $scopedFacultyId);
-        }
+        $cacheKey = DashboardCache::key('dashboard:officer', $scopedFacultyId, $normalizedYear);
 
-        if ($academicYear = $request->query('academic_year')) {
-            if ($academicYear !== 'ALL') {
-                $appBaseQuery->where('academic_year', $academicYear);
+        $dashboardPayload = Cache::remember($cacheKey, 45, function () use ($scopedFacultyId, $normalizedYear): array {
+            $appBaseQuery = Application::query()
+                ->where('status', '!=', Application::STATUS_DRAFT);
+            if ($scopedFacultyId !== null) {
+                $appBaseQuery->where('faculty_id', $scopedFacultyId);
             }
-        }
 
-        $appCounts = (clone $appBaseQuery)
-            ->selectRaw('status, COUNT(*) as aggregate')
-            ->groupBy('status')
-            ->pluck('aggregate', 'status');
+            if ($normalizedYear !== 'ALL') {
+                $appBaseQuery->where('academic_year', $normalizedYear);
+            }
 
-        $applicationsSummary = [
-            'total' => (int) $appCounts->sum(),
-            'draft' => (int) ($appCounts[Application::STATUS_DRAFT] ?? 0),
-            'submitted' => (int) ($appCounts[Application::STATUS_SUBMITTED] ?? 0),
-            'under_review' => (int) ($appCounts[Application::STATUS_UNDER_REVIEW] ?? 0),
-            'need_correction' => (int) ($appCounts[Application::STATUS_NEED_CORRECTION] ?? 0),
-            'resubmitted' => (int) ($appCounts[Application::STATUS_RESUBMITTED] ?? 0),
-            'approved' => (int) ($appCounts[Application::STATUS_APPROVED] ?? 0),
-            'rejected' => (int) ($appCounts[Application::STATUS_REJECTED] ?? 0),
-            'pending_review' => (int) ($appCounts[Application::STATUS_SUBMITTED] ?? 0)
-                + (int) ($appCounts[Application::STATUS_RESUBMITTED] ?? 0),
-        ];
+            $appCounts = (clone $appBaseQuery)
+                ->selectRaw('status, COUNT(*) as aggregate')
+                ->groupBy('status')
+                ->pluck('aggregate', 'status');
 
-        $docBaseQuery = ApplicationDocument::query()
-            ->whereHas('application', function (Builder $q) use ($scopedFacultyId) {
-                $q->where('status', '!=', Application::STATUS_DRAFT);
-                if ($scopedFacultyId !== null) {
-                    $q->where('faculty_id', $scopedFacultyId);
-                }
-            });
-
-        $docCounts = $docBaseQuery
-            ->selectRaw('status, COUNT(*) as aggregate')
-            ->groupBy('status')
-            ->pluck('aggregate', 'status');
-
-        $documentsSummary = [
-            'total' => (int) $docCounts->sum(),
-            'pending' => (int) ($docCounts[ApplicationDocument::STATUS_PENDING] ?? 0),
-            'verified' => (int) ($docCounts[ApplicationDocument::STATUS_VERIFIED] ?? 0),
-            'rejected' => (int) ($docCounts[ApplicationDocument::STATUS_REJECTED] ?? 0),
-            'needs_replacement' => (int) ($docCounts[ApplicationDocument::STATUS_NEEDS_REPLACEMENT] ?? 0),
-        ];
-
-        $recentApplications = (clone $appBaseQuery)
-            ->where('status', '!=', Application::STATUS_DRAFT)
-            ->with([
-                'user:id,name,email',
-                'faculty:id,name,slug',
-                'major:id,name,slug',
-                'personalInfo:id,application_id,full_name_english,full_name_khmer',
-                'reviewer:id,name',
-            ])
-            ->latest('updated_at')
-            ->latest('id')
-            ->limit(10)
-            ->get()
-            ->map(fn (Application $app) => $this->formatApplicationSummary($app))
-            ->values();
-
-        // Real 6-month submission trend (DB-agnostic)
-        $sixMonthsStart = Carbon::now()->startOfMonth()->subMonths(5);
-        $monthlyRaw = (clone $appBaseQuery)
-            ->where(function (Builder $q) use ($sixMonthsStart) {
-                $q->where('submitted_at', '>=', $sixMonthsStart)
-                    ->orWhere(function (Builder $q2) use ($sixMonthsStart) {
-                        $q2->whereNull('submitted_at')->where('created_at', '>=', $sixMonthsStart);
-                    });
-            })
-            ->get(['submitted_at', 'created_at']);
-
-        $monthlyCounts = [];
-        for ($i = 5; $i >= 0; $i--) {
-            $monthDate = Carbon::now()->startOfMonth()->subMonths($i);
-            $monthlyCounts[$monthDate->format('Y-m')] = [
-                'month' => $monthDate->format('M'),
-                'year_month' => $monthDate->format('Y-m'),
-                'count' => 0,
+            $applicationsSummary = [
+                'total' => (int) $appCounts->sum(),
+                'draft' => (int) ($appCounts[Application::STATUS_DRAFT] ?? 0),
+                'submitted' => (int) ($appCounts[Application::STATUS_SUBMITTED] ?? 0),
+                'under_review' => (int) ($appCounts[Application::STATUS_UNDER_REVIEW] ?? 0),
+                'need_correction' => (int) ($appCounts[Application::STATUS_NEED_CORRECTION] ?? 0),
+                'resubmitted' => (int) ($appCounts[Application::STATUS_RESUBMITTED] ?? 0),
+                'approved' => (int) ($appCounts[Application::STATUS_APPROVED] ?? 0),
+                'rejected' => (int) ($appCounts[Application::STATUS_REJECTED] ?? 0),
+                'pending_review' => (int) ($appCounts[Application::STATUS_SUBMITTED] ?? 0)
+                    + (int) ($appCounts[Application::STATUS_RESUBMITTED] ?? 0),
             ];
-        }
-        foreach ($monthlyRaw as $row) {
-            $dt = $row->submitted_at ?? $row->created_at;
-            if ($dt) {
-                $key = Carbon::parse($dt)->format('Y-m');
-                if (isset($monthlyCounts[$key])) {
-                    $monthlyCounts[$key]['count']++;
-                }
+
+            $docBaseQuery = ApplicationDocument::query()
+                ->join('applications', 'application_documents.application_id', '=', 'applications.id')
+                ->where('applications.status', '!=', Application::STATUS_DRAFT);
+            if ($scopedFacultyId !== null) {
+                $docBaseQuery->where('applications.faculty_id', $scopedFacultyId);
             }
-        }
 
-        // Real major breakdown within scope
-        $majorBreakdown = (clone $appBaseQuery)
-            ->with('major:id,name')
-            ->selectRaw('major_id, COUNT(*) as aggregate')
-            ->groupBy('major_id')
-            ->orderByDesc('aggregate')
-            ->limit(8)
-            ->get()
-            ->map(fn ($row) => [
-                'major_id' => $row->major_id,
-                'major_name' => $row->major?->name ?? 'Unassigned',
-                'count' => (int) $row->aggregate,
-            ])
-            ->values();
+            $docCounts = $docBaseQuery
+                ->selectRaw('application_documents.status, COUNT(*) as aggregate')
+                ->groupBy('application_documents.status')
+                ->pluck('aggregate', 'status');
 
-        // Real recent review/status activity log
-        $recentActivities = ApplicationStatusHistory::query()
-            ->whereHas('application', function (Builder $q) use ($scopedFacultyId) {
-                $q->where('status', '!=', Application::STATUS_DRAFT);
-                if ($scopedFacultyId !== null) {
-                    $q->where('faculty_id', $scopedFacultyId);
-                }
-            })
-            ->with([
-                'application:id,reference_number',
-                'actor:id,name',
-            ])
-            ->latest('id')
-            ->limit(8)
-            ->get()
-            ->map(fn (ApplicationStatusHistory $history) => [
-                'id' => $history->id,
-                'activity' => $history->activity,
-                'description' => $history->description,
-                'reference_number' => $history->application?->reference_number,
-                'actor_name' => $history->actor?->name ?? 'System',
-                'created_at' => $history->created_at?->toISOString(),
-            ])
-            ->values();
+            $documentsSummary = [
+                'total' => (int) $docCounts->sum(),
+                'pending' => (int) ($docCounts[ApplicationDocument::STATUS_PENDING] ?? 0),
+                'verified' => (int) ($docCounts[ApplicationDocument::STATUS_VERIFIED] ?? 0),
+                'rejected' => (int) ($docCounts[ApplicationDocument::STATUS_REJECTED] ?? 0),
+                'needs_replacement' => (int) ($docCounts[ApplicationDocument::STATUS_NEEDS_REPLACEMENT] ?? 0),
+            ];
 
-        $openSupportTickets = SupportTicket::query()
-            ->whereIn('status', ['open', 'in_progress'])
-            ->count();
+            $recentApplications = (clone $appBaseQuery)
+                ->with([
+                    'user:id,name,email',
+                    'faculty:id,name,slug',
+                    'major:id,name,slug',
+                    'personalInfo:id,application_id,full_name_english,full_name_khmer',
+                    'reviewer:id,name',
+                ])
+                ->latest('updated_at')
+                ->latest('id')
+                ->limit(10)
+                ->get()
+                ->map(fn (Application $app) => $this->formatApplicationSummary($app))
+                ->values()
+                ->all();
+
+            // SQL-side 6-month submission trend (native PostgreSQL date_trunc with SQLite/MySQL fallback)
+            $sixMonthsStart = Carbon::now()->startOfMonth()->subMonths(5);
+            $monthExpr = match (DB::getDriverName()) {
+                'pgsql' => "to_char(date_trunc('month', COALESCE(submitted_at, created_at)), 'YYYY-MM')",
+                'mysql', 'mariadb' => "DATE_FORMAT(COALESCE(submitted_at, created_at), '%Y-%m')",
+                default => "strftime('%Y-%m', COALESCE(submitted_at, created_at))",
+            };
+
+            $monthlyAggregates = (clone $appBaseQuery)
+                ->where(function (Builder $q) use ($sixMonthsStart) {
+                    $q->where('submitted_at', '>=', $sixMonthsStart)
+                        ->orWhere(function (Builder $q2) use ($sixMonthsStart) {
+                            $q2->whereNull('submitted_at')->where('created_at', '>=', $sixMonthsStart);
+                        });
+                })
+                ->selectRaw("{$monthExpr} as ym, COUNT(*) as aggregate")
+                ->groupByRaw($monthExpr)
+                ->pluck('aggregate', 'ym');
+
+            $monthlyCounts = [];
+            for ($i = 5; $i >= 0; $i--) {
+                $monthDate = Carbon::now()->startOfMonth()->subMonths($i);
+                $ym = $monthDate->format('Y-m');
+                $monthlyCounts[] = [
+                    'month' => $monthDate->format('M'),
+                    'year_month' => $ym,
+                    'count' => (int) ($monthlyAggregates[$ym] ?? 0),
+                ];
+            }
+
+            // Real major breakdown within scope
+            $majorBreakdown = (clone $appBaseQuery)
+                ->with('major:id,name')
+                ->selectRaw('major_id, COUNT(*) as aggregate')
+                ->groupBy('major_id')
+                ->orderByDesc('aggregate')
+                ->limit(8)
+                ->get()
+                ->map(fn ($row) => [
+                    'major_id' => $row->major_id,
+                    'major_name' => $row->major?->name ?? 'Unassigned',
+                    'count' => (int) $row->aggregate,
+                ])
+                ->values()
+                ->all();
+
+            // Real recent review/status activity log
+            $recentActivities = ApplicationStatusHistory::query()
+                ->join('applications', 'application_status_histories.application_id', '=', 'applications.id')
+                ->where('applications.status', '!=', Application::STATUS_DRAFT)
+                ->when($scopedFacultyId !== null, fn (Builder $q) => $q->where('applications.faculty_id', $scopedFacultyId))
+                ->select('application_status_histories.*')
+                ->with([
+                    'application:id,reference_number',
+                    'actor:id,name',
+                ])
+                ->orderByDesc('application_status_histories.id')
+                ->limit(8)
+                ->get()
+                ->map(fn (ApplicationStatusHistory $history) => [
+                    'id' => $history->id,
+                    'activity' => $history->activity,
+                    'description' => $history->description,
+                    'reference_number' => $history->application?->reference_number,
+                    'actor_name' => $history->actor?->name ?? 'System',
+                    'created_at' => $history->created_at?->toISOString(),
+                ])
+                ->values()
+                ->all();
+
+            $openSupportTickets = SupportTicket::query()
+                ->whereIn('status', ['open', 'in_progress'])
+                ->count();
+
+            return [
+                'scoped_faculty_id' => $scopedFacultyId,
+                'applications' => $applicationsSummary,
+                'documents' => $documentsSummary,
+                'recent_applications' => $recentApplications,
+                'monthly_submissions' => $monthlyCounts,
+                'major_breakdown' => $majorBreakdown,
+                'recent_activities' => $recentActivities,
+                'open_support_tickets' => $openSupportTickets,
+            ];
+        });
 
         $unreadNotifications = PortalNotification::query()
             ->where('user_id', $officer->id)
@@ -177,14 +196,7 @@ class AdminApplicationController extends Controller
         return response()->json([
             'message' => 'Officer dashboard summary retrieved successfully.',
             'data' => [
-                'scoped_faculty_id' => $scopedFacultyId,
-                'applications' => $applicationsSummary,
-                'documents' => $documentsSummary,
-                'recent_applications' => $recentApplications,
-                'monthly_submissions' => array_values($monthlyCounts),
-                'major_breakdown' => $majorBreakdown,
-                'recent_activities' => $recentActivities,
-                'open_support_tickets' => $openSupportTickets,
+                ...$dashboardPayload,
                 'unread_notifications' => $unreadNotifications,
             ],
         ]);
@@ -207,11 +219,12 @@ class AdminApplicationController extends Controller
                 'faculty:id,name,slug',
                 'major:id,name,slug',
                 'reviewer:id,name',
-                'personalInfo',
-                'academicBackground',
-                'documents',
-                'examinationAssignment.examination',
-            ]);
+                'personalInfo:id,application_id,full_name_english,full_name_khmer,phone,gender,date_of_birth,current_address',
+                'academicBackground:id,application_id,high_school_name_khmer,high_school_graduation_year,bacll_grade',
+                'examinationAssignment:id,application_id,examination_id,room_number,seat_number,attendance_status,total_score,max_total_score,percentage,overall_grade,result_status',
+                'examinationAssignment.examination:id,name,exam_date,start_time,end_time,center_name,building',
+            ])
+            ->withCount('documents');
 
         if ($request->query('sort') === 'oldest') {
             $query->oldest('id');
@@ -258,47 +271,49 @@ class AdminApplicationController extends Controller
         }
 
         if ($search = trim((string) $request->query('search', ''))) {
-            $like = '%'.strtolower($search).'%';
-            $query->where(function (Builder $q) use ($like) {
-                $q->whereRaw('LOWER(reference_number) LIKE ?', [$like])
-                    ->orWhereHas('user', function (Builder $uq) use ($like) {
-                        $uq->whereRaw('LOWER(name) LIKE ?', [$like])
-                            ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
-                    })
-                    ->orWhereHas('personalInfo', function (Builder $pq) use ($like) {
-                        $pq->whereRaw('LOWER(full_name_english) LIKE ?', [$like])
-                            ->orWhereRaw('LOWER(full_name_khmer) LIKE ?', [$like])
-                            ->orWhereRaw('LOWER(phone) LIKE ?', [$like]);
-                    });
+            $query->where(function (Builder $q) use ($search) {
+                QuerySearch::whereLike($q, 'reference_number', $search);
+                $q->orWhereHas('user', function (Builder $uq) use ($search) {
+                    QuerySearch::whereLike($uq, 'name', $search);
+                    QuerySearch::orWhereLike($uq, 'email', $search);
+                })->orWhereHas('personalInfo', function (Builder $pq) use ($search) {
+                    QuerySearch::whereLike($pq, 'full_name_english', $search);
+                    QuerySearch::orWhereLike($pq, 'full_name_khmer', $search);
+                    QuerySearch::orWhereLike($pq, 'phone', $search);
+                });
             });
         }
 
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
         $paginator = $query->paginate($perPage);
 
-        $statusCounts = (clone $baseQuery)
-            ->selectRaw('status, COUNT(*) as aggregate')
-            ->groupBy('status')
-            ->pluck('aggregate', 'status');
+        $includeSummary = filter_var($request->query('include_summary', '1'), FILTER_VALIDATE_BOOLEAN);
+        $summary = null;
 
-        $summary = [
-            'total' => (int) $statusCounts->sum(),
-            'draft' => (int) ($statusCounts[Application::STATUS_DRAFT] ?? 0),
-            'submitted' => (int) ($statusCounts[Application::STATUS_SUBMITTED] ?? 0),
-            'under_review' => (int) ($statusCounts[Application::STATUS_UNDER_REVIEW] ?? 0),
-            'need_correction' => (int) ($statusCounts[Application::STATUS_NEED_CORRECTION] ?? 0),
-            'resubmitted' => (int) ($statusCounts[Application::STATUS_RESUBMITTED] ?? 0),
-            'approved' => (int) ($statusCounts[Application::STATUS_APPROVED] ?? 0),
-            'rejected' => (int) ($statusCounts[Application::STATUS_REJECTED] ?? 0),
-        ];
+        if ($includeSummary) {
+            $statusCounts = (clone $baseQuery)
+                ->selectRaw('status, COUNT(*) as aggregate')
+                ->groupBy('status')
+                ->pluck('aggregate', 'status');
+
+            $summary = [
+                'total' => (int) $statusCounts->sum(),
+                'draft' => (int) ($statusCounts[Application::STATUS_DRAFT] ?? 0),
+                'submitted' => (int) ($statusCounts[Application::STATUS_SUBMITTED] ?? 0),
+                'under_review' => (int) ($statusCounts[Application::STATUS_UNDER_REVIEW] ?? 0),
+                'need_correction' => (int) ($statusCounts[Application::STATUS_NEED_CORRECTION] ?? 0),
+                'resubmitted' => (int) ($statusCounts[Application::STATUS_RESUBMITTED] ?? 0),
+                'approved' => (int) ($statusCounts[Application::STATUS_APPROVED] ?? 0),
+                'rejected' => (int) ($statusCounts[Application::STATUS_REJECTED] ?? 0),
+            ];
+        }
 
         $items = collect($paginator->items())
-            ->map(fn (Application $application) => $this->formatApplication($application))
+            ->map(fn (Application $application) => $this->formatApplicationListItem($application))
             ->values();
 
-        return response()->json([
+        $response = [
             'message' => 'Applications retrieved successfully.',
-            'summary' => $summary,
             'data' => $items,
             'meta' => [
                 'current_page' => $paginator->currentPage(),
@@ -306,7 +321,13 @@ class AdminApplicationController extends Controller
                 'per_page' => $paginator->perPage(),
                 'total' => $paginator->total(),
             ],
-        ]);
+        ];
+
+        if ($summary !== null) {
+            $response['summary'] = $summary;
+        }
+
+        return response()->json($response);
     }
 
     public function show(Request $request, Application $application): JsonResponse
@@ -369,6 +390,7 @@ class AdminApplicationController extends Controller
 
         $this->loadFullApplication($application->refresh());
 
+        DashboardCache::bump();
         app(NotificationService::class)->notifyApplicationUnderReview($application);
 
         return response()->json([
@@ -419,6 +441,7 @@ class AdminApplicationController extends Controller
 
         $this->loadFullApplication($application->refresh());
 
+        DashboardCache::bump();
         app(NotificationService::class)->notifyCorrectionRequested($application);
 
         return response()->json([
@@ -508,6 +531,7 @@ class AdminApplicationController extends Controller
 
         $this->loadFullApplication($application->refresh());
 
+        DashboardCache::bump();
         app(NotificationService::class)->notifyAdmissionDecision($application);
         if ($generatedAssignment) {
             app(NotificationService::class)->notifyExaminationScheduled($generatedAssignment);
@@ -523,13 +547,7 @@ class AdminApplicationController extends Controller
 
     private function scopedFacultyId(User $officer): ?int
     {
-        $officer->loadMissing('role');
-
-        if ($officer->role?->name === 'staff' && $officer->faculty_id !== null) {
-            return (int) $officer->faculty_id;
-        }
-
-        return null;
+        return RoleCache::scopedFacultyId($officer);
     }
 
     private function ensureFacultyScope(Request $request, Application $application): ?JsonResponse
@@ -606,9 +624,12 @@ class AdminApplicationController extends Controller
             ]);
         }
 
-        $nextSeatIndex = ExaminationAssignment::query()
-            ->where('examination_id', $examination->id)
-            ->count() + 1;
+        $nextSeatIndex = app(SequenceService::class)->next(
+            "exam_seat:{$examination->id}",
+            static fn (): int => ExaminationAssignment::query()
+                ->where('examination_id', $examination->id)
+                ->count()
+        );
         $seatNumber = sprintf('S-%03d', $nextSeatIndex);
 
         $assignment = ExaminationAssignment::create([
@@ -634,12 +655,20 @@ class AdminApplicationController extends Controller
             'applicant_name' => $application->personalInfo?->full_name_english
                 ?: $application->user?->name,
             'applicant_email' => $application->user?->email,
-            'faculty' => $application->faculty,
-            'major' => $application->major,
-            'reviewer' => $application->reviewer,
+            'faculty' => $application->faculty?->toArray(),
+            'major' => $application->major?->toArray(),
+            'reviewer' => $application->reviewer?->toArray(),
             'submitted_at' => $application->submitted_at?->toIso8601String(),
             'updated_at' => $application->updated_at?->toIso8601String(),
         ];
+    }
+
+    private function formatApplicationListItem(Application $application): array
+    {
+        $payload = $application->toArray();
+        $payload['status_label'] = $application->statusLabel();
+
+        return $payload;
     }
 
     private function formatApplication(Application $application, bool $includeTimeline = false): array

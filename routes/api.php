@@ -87,7 +87,7 @@ Route::middleware(['auth:sanctum', 'role:student'])->prefix('applications')->gro
     Route::put('/{application}/program', [ApplicationController::class, 'updateProgram']);
     Route::put('/{application}/payment', [ApplicationController::class, 'updatePayment']);
     Route::get('/{application}/khqr', [ApplicationController::class, 'generateKhqr']);
-    Route::post('/{application}/khqr/verify', [ApplicationController::class, 'verifyKhqr']);
+    Route::post('/{application}/khqr/verify', [ApplicationController::class, 'verifyKhqr'])->middleware('throttle:15,1');
     Route::post('/{application}/submit', [ApplicationController::class, 'submit']);
     Route::get('/{application}/status', [ApplicationController::class, 'status']);
 
@@ -130,6 +130,7 @@ Route::middleware(['auth:sanctum', 'role:admin,staff'])->prefix('admin')->group(
     Route::get('/examinations', [AdminExaminationController::class, 'index']);
     Route::post('/examinations', [AdminExaminationController::class, 'store']);
     Route::get('/examinations/{examination}', [AdminExaminationController::class, 'show']);
+    Route::get('/examinations/{examination}/assignments', [AdminExaminationController::class, 'assignments']);
     Route::put('/examinations/{examination}', [AdminExaminationController::class, 'update']);
     Route::delete('/examinations/{examination}', [AdminExaminationController::class, 'destroy']);
     Route::post('/examinations/{examination}/assign', [AdminExaminationController::class, 'assign']);

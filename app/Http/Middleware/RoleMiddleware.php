@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Support\RoleCache;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -23,7 +24,7 @@ class RoleMiddleware
             ], 401);
         }
 
-        $userRole = $user->role?->name;
+        $userRole = RoleCache::nameForUser($user);
 
         if (! $userRole || ! in_array($userRole, $roles, true)) {
             return response()->json([

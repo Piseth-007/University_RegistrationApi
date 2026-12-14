@@ -33,6 +33,8 @@ class AdminSettingController extends Controller
             );
         }
 
+        SystemSetting::clearCache();
+
         app(AuditLogService::class)->record(
             $actor,
             'settings.updated',

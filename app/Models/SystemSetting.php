@@ -5,10 +5,13 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Cache;
 
 class SystemSetting extends Model
 {
     use HasFactory;
+
+    public const CACHE_KEY_MERGED = 'system:settings:merged';
 
     protected $fillable = [
         'key',
@@ -51,17 +54,24 @@ class SystemSetting extends Model
 
     public static function allMerged(): array
     {
-        $defaults = static::defaults();
-        $stored = static::query()->pluck('value', 'key')->all();
+        return Cache::remember(self::CACHE_KEY_MERGED, 3600, static function (): array {
+            $defaults = static::defaults();
+            $stored = static::query()->pluck('value', 'key')->all();
 
-        foreach ($stored as $key => $wrapped) {
-            if (array_key_exists($key, $defaults)) {
-                $defaults[$key] = is_array($wrapped) && array_key_exists('val', $wrapped)
-                    ? $wrapped['val']
-                    : $wrapped;
+            foreach ($stored as $key => $wrapped) {
+                if (array_key_exists($key, $defaults)) {
+                    $defaults[$key] = is_array($wrapped) && array_key_exists('val', $wrapped)
+                        ? $wrapped['val']
+                        : $wrapped;
+                }
             }
-        }
 
-        return $defaults;
+            return $defaults;
+        });
+    }
+
+    public static function clearCache(): void
+    {
+        Cache::forget(self::CACHE_KEY_MERGED);
     }
 }
