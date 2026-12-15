@@ -29,6 +29,8 @@ class User extends Authenticatable
         'role_id',
         'faculty_id',
         'google_id',
+        'telegram_id',
+        'telegram_username',
         'avatar',
         'phone',
         'current_address',

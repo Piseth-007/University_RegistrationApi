@@ -34,10 +34,17 @@ return [
             'channel' => env('SLACK_BOT_USER_DEFAULT_CHANNEL'),
         ],
     ],
-     'google' => [
+    'google' => [
         'client_id' => env('GOOGLE_CLIENT_ID'),
         'client_secret' => env('GOOGLE_CLIENT_SECRET'),
         'redirect' => env('GOOGLE_REDIRECT_URI'),
+    ],
+
+    'telegram' => [
+        'bot_token' => env('TELEGRAM_BOT_TOKEN'),
+        'bot_id' => env('TELEGRAM_BOT_ID'),
+        'bot_username' => env('TELEGRAM_BOT_USERNAME'),
+        'auth_max_age' => (int) env('TELEGRAM_AUTH_MAX_AGE', 86400),
     ],
 
 ];

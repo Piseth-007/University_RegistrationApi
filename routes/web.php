@@ -11,3 +11,4 @@ Route::get('/', function () {
 });
 
 Route::get('/api/auth/google/callback', [AuthController::class, 'handleGoogleCallback']);
+Route::get('/api/auth/telegram/callback', [AuthController::class, 'handleTelegramCallback']);

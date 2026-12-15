@@ -22,6 +22,12 @@ return Application::configure(basePath: dirname(__DIR__))
         apiPrefix:'api/v1',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $trustedProxies = env('TRUSTED_PROXIES', '*');
+        $middleware->trustProxies(
+            at: $trustedProxies === '*'
+                ? '*'
+                : array_values(array_filter(array_map('trim', explode(',', (string) $trustedProxies)))),
+        );
         $middleware->statefulApi();
         $middleware->redirectGuestsTo(fn () => null);
         $middleware->alias([
@@ -77,9 +83,12 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->render(function (Throwable $e, Request $request) {
             if ($request->is('api/*') || $request->expectsJson()) {
                 $status = $e instanceof HttpExceptionInterface ? $e->getStatusCode() : 500;
+                $exposeMessage = $status < 500 || (bool) config('app.debug', false);
 
                 return response()->json([
-                    'message' => $e->getMessage() ?: 'An unexpected server error occurred.',
+                    'message' => $exposeMessage && $e->getMessage()
+                        ? $e->getMessage()
+                        : 'An unexpected server error occurred.',
                 ], $status);
             }
         });

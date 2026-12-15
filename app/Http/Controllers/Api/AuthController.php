@@ -10,6 +10,7 @@ use App\Http\Requests\Auth\VerifyResetOtpRequest;
 use App\Models\Role;
 use App\Models\User;
 use App\Notifications\PasswordResetOtpNotification;
+use App\Services\TelegramAuthService;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -21,7 +22,9 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Laravel\Socialite\Facades\Socialite;
+use RuntimeException;
 use Throwable;
 class AuthController extends Controller
 {
@@ -62,10 +65,7 @@ class AuthController extends Controller
                 'token' => $token,
             ], 201);
         } catch (Throwable $e) {
-            return response()->json([
-                'message' => 'Registration failed. Please try again.',
-                'error' => $e->getMessage(),
-            ], 500);
+            return $this->serverErrorResponse('Registration failed. Please try again.', $e);
         }
     }
 
@@ -94,10 +94,7 @@ class AuthController extends Controller
                 'token' => $token,
             ]);
         } catch (Throwable $e) {
-            return response()->json([
-                'message' => 'Login failed. Please try again.',
-                'error' => $e->getMessage(),
-            ], 500);
+            return $this->serverErrorResponse('Login failed. Please try again.', $e);
         }
     }
 
@@ -118,10 +115,7 @@ class AuthController extends Controller
                 'user' => $user->load(['role', 'faculty:id,slug,name,short_name']),
             ]);
         } catch (Throwable $e) {
-            return response()->json([
-                'message' => 'Failed to retrieve user.',
-                'error' => $e->getMessage(),
-            ], 500);
+            return $this->serverErrorResponse('Failed to retrieve user.', $e);
         }
     }
 
@@ -145,10 +139,7 @@ class AuthController extends Controller
                 'message' => 'Logout successful.',
             ]);
         } catch (Throwable $e) {
-            return response()->json([
-                'message' => 'Logout failed. Please try again.',
-                'error' => $e->getMessage(),
-            ], 500);
+            return $this->serverErrorResponse('Logout failed. Please try again.', $e);
         }
     }
 
@@ -168,10 +159,7 @@ class AuthController extends Controller
                 'url' => $url,
             ]);
         } catch (Throwable $e) {
-            return response()->json([
-                'message' => 'Failed to generate Google login URL.',
-                'error' => $e->getMessage(),
-            ], 500);
+            return $this->serverErrorResponse('Failed to generate Google login URL.', $e);
         }
     }
 
@@ -236,11 +224,134 @@ class AuthController extends Controller
                 );
             }
 
-            return response()->json([
-                'message' => 'Google login failed. Please try again.',
-                'error' => $e->getMessage(),
-            ], 500);
+            return $this->serverErrorResponse('Google login failed. Please try again.', $e);
         }
+    }
+
+    // Public Telegram Login Widget configuration (never exposes bot token)
+    public function telegramConfig(TelegramAuthService $telegramAuthService): JsonResponse
+    {
+        return response()->json($telegramAuthService->getPublicConfig());
+    }
+
+    // Handle Telegram OAuth / Login Widget Callback (supports both POST JSON popup & GET redirect)
+    public function handleTelegramCallback(
+        Request $request,
+        TelegramAuthService $telegramAuthService
+    ): JsonResponse|RedirectResponse {
+        $frontendCallbackUrl = rtrim((string) config('app.frontend_url', 'http://localhost:5173'), '/').'/auth/telegram/callback';
+        $isBrowserRedirect = $request->isMethod('GET') && ! $request->expectsJson();
+
+        try {
+            $payload = $request->only([
+                'id',
+                'first_name',
+                'last_name',
+                'username',
+                'photo_url',
+                'auth_date',
+                'hash',
+            ]);
+
+            $tgUser = $telegramAuthService->verifyPayload($payload);
+
+            $studentRole = Role::firstOrCreate(
+                ['name' => 'student'],
+                ['description' => 'University Student']
+            );
+
+            $user = User::where('telegram_id', $tgUser['telegram_id'])->first();
+
+            if ($user) {
+                $updates = [
+                    'telegram_username' => $tgUser['username'],
+                ];
+
+                // Keep locally uploaded avatars intact; only sync Telegram photo if none or external
+                $hasLocalAvatar = is_string($user->avatar) && str_starts_with($user->avatar, 'avatars/');
+                if (! $hasLocalAvatar && ! empty($tgUser['photo_url'])) {
+                    $updates['avatar'] = $tgUser['photo_url'];
+                }
+
+                $user->update($updates);
+            } else {
+                $placeholderEmail = "tg_{$tgUser['telegram_id']}@telegram.user";
+                if (User::where('email', $placeholderEmail)->exists()) {
+                    $placeholderEmail = "tg_{$tgUser['telegram_id']}_".Str::lower(Str::random(6)).'@telegram.user';
+                }
+
+                $user = User::create([
+                    'name' => $tgUser['name'],
+                    'email' => $placeholderEmail,
+                    'telegram_id' => $tgUser['telegram_id'],
+                    'telegram_username' => $tgUser['username'],
+                    'avatar' => $tgUser['photo_url'],
+                    'password' => Hash::make(Str::random(24)),
+                    'role_id' => $studentRole->id,
+                    'preferred_language' => 'km',
+                ]);
+            }
+
+            Auth::login($user);
+
+            if ($request->hasSession()) {
+                $request->session()->regenerate();
+            }
+
+            $token = $user->createToken('auth_token')->plainTextToken;
+
+            if ($isBrowserRedirect) {
+                return redirect()->away(
+                    $frontendCallbackUrl.'?token='.urlencode($token)
+                );
+            }
+
+            return response()->json([
+                'message' => 'Telegram login successful.',
+                'user' => $user->load(['role', 'faculty:id,slug,name,short_name']),
+                'token' => $token,
+            ]);
+        } catch (RuntimeException $e) {
+            if ($isBrowserRedirect) {
+                return redirect()->away(
+                    $frontendCallbackUrl.'?error='.urlencode($e->getMessage())
+                );
+            }
+
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 503);
+        } catch (InvalidArgumentException $e) {
+            if ($isBrowserRedirect) {
+                return redirect()->away(
+                    $frontendCallbackUrl.'?error='.urlencode($e->getMessage())
+                );
+            }
+
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 422);
+        } catch (Throwable $e) {
+            if ($isBrowserRedirect) {
+                return redirect()->away(
+                    $frontendCallbackUrl.'?error='.urlencode('Telegram login failed. Please try again.')
+                );
+            }
+
+            return $this->serverErrorResponse('Telegram login failed. Please try again.', $e);
+        }
+    }
+
+    private function serverErrorResponse(string $message, Throwable $e): JsonResponse
+    {
+        Log::error($message, ['exception' => $e->getMessage()]);
+
+        $payload = ['message' => $message];
+        if ((bool) config('app.debug', false)) {
+            $payload['error'] = $e->getMessage();
+        }
+
+        return response()->json($payload, 500);
     }
 
     public function forgotPassword(ForgotPasswordRequest $request): JsonResponse

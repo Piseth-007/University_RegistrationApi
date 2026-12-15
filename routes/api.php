@@ -28,6 +28,9 @@ Route::prefix('auth')->group(function () {
     Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
     Route::get('google', [AuthController::class, 'redirectToGoogle']);
     Route::get('google/callback', [AuthController::class, 'handleGoogleCallback']);
+    Route::get('telegram/config', [AuthController::class, 'telegramConfig']);
+    Route::match(['get', 'post'], 'telegram/callback', [AuthController::class, 'handleTelegramCallback'])
+        ->middleware('throttle:15,1');
 });
 
 Route::middleware('auth:sanctum')->prefix('auth')->group(function () {
