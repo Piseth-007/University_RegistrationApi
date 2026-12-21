@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Document\UploadDocumentRequest;
 use App\Models\Application;
 use App\Models\ApplicationDocument;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -139,13 +140,16 @@ class ApplicationDocumentController extends Controller
             ], 404);
         }
 
-        if (! Storage::disk($document->disk)->exists($document->file_path)) {
+        /** @var FilesystemAdapter $storage */
+        $storage = Storage::disk($document->disk);
+
+        if (! $storage->exists($document->file_path)) {
             return response()->json([
                 'message' => 'The document file could not be found in storage.',
             ], 404);
         }
 
-        return Storage::disk($document->disk)->download($document->file_path, $document->original_name);
+        return $storage->download($document->file_path, $document->original_name);
     }
 
     public function destroy(Request $request, Application $application, ApplicationDocument $document): JsonResponse

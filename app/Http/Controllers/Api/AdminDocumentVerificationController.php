@@ -11,6 +11,7 @@ use App\Services\NotificationService;
 use App\Support\DashboardCache;
 use App\Support\QuerySearch;
 use App\Support\RoleCache;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -159,13 +160,16 @@ class AdminDocumentVerificationController extends Controller
             return $denied;
         }
 
-        if (! Storage::disk($document->disk)->exists($document->file_path)) {
+        /** @var FilesystemAdapter $storage */
+        $storage = Storage::disk($document->disk);
+
+        if (! $storage->exists($document->file_path)) {
             return response()->json([
                 'message' => 'The document file could not be found in storage.',
             ], 404);
         }
 
-        return Storage::disk($document->disk)->download($document->file_path, $document->original_name);
+        return $storage->download($document->file_path, $document->original_name);
     }
 
     public function verify(VerifyDocumentRequest $request, ApplicationDocument $document): JsonResponse

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Profile\ChangePasswordRequest;
 use App\Http\Requests\Profile\UpdateProfileRequest;
 use App\Models\User;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -73,12 +74,14 @@ class ProfileController extends Controller
     public function showAvatar(User $user): StreamedResponse|JsonResponse
     {
         $disk = config('filesystems.default', 'local');
+        /** @var FilesystemAdapter $storage */
+        $storage = Storage::disk($disk);
 
-        if (! $user->avatar || ! str_starts_with($user->avatar, 'avatars/') || ! Storage::disk($disk)->exists($user->avatar)) {
+        if (! $user->avatar || ! str_starts_with($user->avatar, 'avatars/') || ! $storage->exists($user->avatar)) {
             return response()->json(['message' => 'Avatar not found.'], 404);
         }
 
-        return Storage::disk($disk)->response($user->avatar, basename($user->avatar), [
+        return $storage->response($user->avatar, basename($user->avatar), [
             'Cache-Control' => 'public, max-age=86400',
         ]);
     }
