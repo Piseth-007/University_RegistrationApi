@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
+use App\Support\QuerySearch;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -33,14 +34,15 @@ class AdminAuditLogController extends Controller
         }
 
         if ($search = trim((string) $request->query('search', ''))) {
-            $like = '%'.strtolower($search).'%';
-            $query->where(function (Builder $q) use ($like) {
-                $q->whereRaw('LOWER(action) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(description) LIKE ?', [$like])
-                    ->orWhereHas('actor', function (Builder $aq) use ($like) {
-                        $aq->whereRaw('LOWER(name) LIKE ?', [$like])
-                            ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
-                    });
+            $query->where(function (Builder $q) use ($search) {
+                QuerySearch::whereLike($q, 'action', $search);
+                QuerySearch::orWhereLike($q, 'description', $search);
+                QuerySearch::orWhereLike($q, 'target_type', $search);
+                QuerySearch::orWhereLike($q, 'ip_address', $search);
+                $q->orWhereHas('actor', function (Builder $aq) use ($search) {
+                    QuerySearch::whereLike($aq, 'name', $search);
+                    QuerySearch::orWhereLike($aq, 'email', $search);
+                });
             });
         }
 

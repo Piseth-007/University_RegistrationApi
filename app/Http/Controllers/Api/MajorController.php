@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Major\StoreMajorRequest;
 use App\Http\Requests\Major\UpdateMajorRequest;
 use App\Models\Major;
+use App\Services\AuditLogService;
 use App\Support\DashboardCache;
 use App\Support\QuerySearch;
 use Illuminate\Http\JsonResponse;
@@ -187,6 +188,16 @@ class MajorController extends Controller
         Cache::forget("catalog:faculty:{$major->faculty_id}");
         DashboardCache::bump();
 
+        app(AuditLogService::class)->record(
+            $request->user(),
+            'major.created',
+            "Created major {$major->name}.",
+            'Major',
+            $major->id,
+            ['slug' => $major->slug, 'faculty_id' => $major->faculty_id],
+            $request
+        );
+
         return response()->json([
             'message' => 'Major created successfully.',
             'data' => $major,
@@ -214,6 +225,16 @@ class MajorController extends Controller
         Cache::forget("catalog:faculty:{$major->faculty_id}");
         DashboardCache::bump();
 
+        app(AuditLogService::class)->record(
+            $request->user(),
+            'major.updated',
+            "Updated major {$major->name}.",
+            'Major',
+            $major->id,
+            ['slug' => $major->slug, 'faculty_id' => $major->faculty_id],
+            $request
+        );
+
         return response()->json([
             'message' => 'Major updated successfully.',
             'data' => $major->fresh()->load('faculty:id,slug,name,short_name'),
@@ -237,9 +258,11 @@ class MajorController extends Controller
         return $slug;
     }
 
-    public function destroy(Major $major): JsonResponse
+    public function destroy(Request $request, Major $major): JsonResponse
     {
         $majorId = $major->id;
+        $majorName = $major->name;
+        $majorSlug = $major->slug;
         $facultyId = $major->faculty_id;
         $major->delete();
         self::bumpCatalogVersion();
@@ -247,6 +270,16 @@ class MajorController extends Controller
         Cache::forget('catalog:faculties:active');
         Cache::forget("catalog:faculty:{$facultyId}");
         DashboardCache::bump();
+
+        app(AuditLogService::class)->record(
+            $request->user(),
+            'major.deleted',
+            "Deleted major {$majorName}.",
+            'Major',
+            $majorId,
+            ['slug' => $majorSlug, 'faculty_id' => $facultyId],
+            $request
+        );
 
         return response()->json([
             'message' => 'Major deleted successfully.',

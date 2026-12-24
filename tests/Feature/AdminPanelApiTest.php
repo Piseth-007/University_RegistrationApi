@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Application;
+use App\Models\ExaminationAssignment;
 use App\Models\Faculty;
 use App\Models\Major;
 use App\Models\Role;
@@ -208,5 +209,94 @@ class AdminPanelApiTest extends TestCase
         $this->getJson('/api/v1/admin/audit-logs?action=settings.updated')
             ->assertOk()
             ->assertJsonCount(1, 'data');
+    }
+
+    public function test_audit_logs_record_decisions_examinations_and_catalog_changes_and_support_search(): void
+    {
+        $admin = User::factory()->create([
+            'name' => 'Audit Admin',
+            'email' => 'audit-admin@rupp.edu.kh',
+            'role_id' => $this->adminRole->id,
+        ]);
+        $student1 = User::factory()->create(['role_id' => $this->studentRole->id]);
+        $student2 = User::factory()->create(['role_id' => $this->studentRole->id]);
+
+        $appApprove = Application::create([
+            'user_id' => $student1->id,
+            'reference_number' => Application::generateReferenceNumber('2026-2027'),
+            'academic_year' => '2026-2027',
+            'status' => Application::STATUS_SUBMITTED,
+            'faculty_id' => $this->scienceFaculty->id,
+            'major_id' => $this->csMajor->id,
+        ]);
+
+        $appReject = Application::create([
+            'user_id' => $student2->id,
+            'reference_number' => Application::generateReferenceNumber('2026-2027'),
+            'academic_year' => '2026-2027',
+            'status' => Application::STATUS_SUBMITTED,
+            'faculty_id' => $this->engFaculty->id,
+            'major_id' => $this->iteMajor->id,
+        ]);
+
+        Sanctum::actingAs($admin);
+
+        // Approve & reject applications
+        $this->patchJson("/api/v1/admin/applications/{$appApprove->id}/decision", [
+            'decision' => Application::STATUS_APPROVED,
+            'officer_feedback' => 'Meets all criteria.',
+        ])->assertOk();
+
+        $this->patchJson("/api/v1/admin/applications/{$appReject->id}/decision", [
+            'decision' => Application::STATUS_REJECTED,
+            'officer_feedback' => 'Missing prerequisites.',
+        ])->assertOk();
+
+        // Grade the auto-created examination assignment and publish results
+        $assignment = ExaminationAssignment::where('application_id', $appApprove->id)->firstOrFail();
+        $assignment->update([
+            'total_score' => 88.5,
+            'max_total_score' => 100,
+            'percentage' => 88.5,
+            'result_status' => ExaminationAssignment::RESULT_ACCEPTED,
+            'graded_at' => now(),
+            'graded_by' => $admin->id,
+        ]);
+
+        $this->postJson("/api/v1/admin/examinations/{$assignment->examination_id}/publish-results")
+            ->assertOk();
+
+        // Create faculty
+        $this->postJson('/api/v1/admin/faculties', [
+            'name' => 'Faculty of Education',
+            'short_name' => 'Education',
+            'description' => 'Education programs.',
+            'is_active' => true,
+        ])->assertCreated();
+
+        $this->getJson('/api/v1/admin/audit-logs?action=application.approved')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        $this->getJson('/api/v1/admin/audit-logs?action=application.rejected')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        $this->getJson('/api/v1/admin/audit-logs?action=examination.published')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        $this->getJson('/api/v1/admin/audit-logs?action=faculty.created')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        // Search by target_type & actor
+        $this->getJson('/api/v1/admin/audit-logs?search=Examination')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        $this->getJson('/api/v1/admin/audit-logs?search=audit-admin%40rupp.edu.kh')
+            ->assertOk()
+            ->assertJsonCount(4, 'data');
     }
 }

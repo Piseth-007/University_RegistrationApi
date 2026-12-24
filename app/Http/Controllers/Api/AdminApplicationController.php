@@ -14,6 +14,7 @@ use App\Models\ExaminationAssignment;
 use App\Models\PortalNotification;
 use App\Models\SupportTicket;
 use App\Models\User;
+use App\Services\AuditLogService;
 use App\Services\NotificationService;
 use App\Services\SequenceService;
 use App\Support\DashboardCache;
@@ -441,6 +442,20 @@ class AdminApplicationController extends Controller
 
         $this->loadFullApplication($application->refresh());
 
+        app(AuditLogService::class)->record(
+            $officer,
+            'application.correction_requested',
+            "Requested correction for application {$application->reference_number}: {$validated['correction_reason']}",
+            'Application',
+            $application->id,
+            [
+                'reference_number' => $application->reference_number,
+                'from_status' => $previousStatus,
+                'to_status' => Application::STATUS_NEED_CORRECTION,
+            ],
+            $request
+        );
+
         DashboardCache::bump();
         app(NotificationService::class)->notifyCorrectionRequested($application);
 
@@ -531,13 +546,30 @@ class AdminApplicationController extends Controller
 
         $this->loadFullApplication($application->refresh());
 
+        $isApproved = $decision === Application::STATUS_APPROVED;
+        $label = $isApproved ? 'approved' : 'rejected';
+
+        app(AuditLogService::class)->record(
+            $officer,
+            $isApproved ? 'application.approved' : 'application.rejected',
+            ucfirst($label)." application {$application->reference_number}"
+                .($isApproved && $application->exam_code ? " (Exam Code: {$application->exam_code})." : '.'),
+            'Application',
+            $application->id,
+            [
+                'reference_number' => $application->reference_number,
+                'from_status' => $previousStatus,
+                'decision' => $decision,
+                'exam_code' => $application->exam_code,
+            ],
+            $request
+        );
+
         DashboardCache::bump();
         app(NotificationService::class)->notifyAdmissionDecision($application);
         if ($generatedAssignment) {
             app(NotificationService::class)->notifyExaminationScheduled($generatedAssignment);
         }
-
-        $label = $decision === Application::STATUS_APPROVED ? 'approved' : 'rejected';
 
         return response()->json([
             'message' => "Application {$label} successfully.",

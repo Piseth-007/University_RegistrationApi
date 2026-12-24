@@ -13,6 +13,7 @@ use App\Models\Application;
 use App\Models\Examination;
 use App\Models\ExaminationAssignment;
 use App\Models\User;
+use App\Services\AuditLogService;
 use App\Support\DashboardCache;
 use App\Support\QuerySearch;
 use App\Support\RoleCache;
@@ -436,6 +437,20 @@ class AdminExaminationController extends Controller
                 assignmentIds: $newlyPublishedIds,
             );
         }
+
+        app(AuditLogService::class)->record(
+            $request->user(),
+            'examination.published',
+            "Published examination results for {$examination->name} ({$gradedCount} graded candidate(s)).",
+            'Examination',
+            $examination->id,
+            [
+                'name' => $examination->name,
+                'published_count' => $gradedCount,
+                'newly_notified_count' => count($newlyPublishedIds),
+            ],
+            $request
+        );
 
         DashboardCache::bump();
 

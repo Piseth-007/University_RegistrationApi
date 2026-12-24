@@ -118,13 +118,19 @@ class ProfileController extends Controller
     private function formatProfile(User $user): array
     {
         $latestApplication = null;
+        $appPersonalInfo = null;
         if ($user->role?->name === 'student') {
             $app = $user->applications()
-                ->with(['faculty:id,name,slug', 'major:id,name,slug', 'personalInfo:id,application_id,full_name_english,full_name_khmer,gender,date_of_birth,nationality'])
+                ->with([
+                    'faculty:id,name,slug',
+                    'major:id,name,slug',
+                    'personalInfo:id,application_id,full_name_english,full_name_khmer,gender,date_of_birth,nationality,phone,current_address,province_city,district_khan,commune_sangkat',
+                ])
                 ->latest('id')
                 ->first();
 
             if ($app) {
+                $appPersonalInfo = $app->personalInfo;
                 $latestApplication = [
                     'id' => $app->id,
                     'reference_number' => $app->reference_number,
@@ -133,7 +139,7 @@ class ProfileController extends Controller
                     'status_label' => $app->statusLabel(),
                     'faculty' => $app->faculty,
                     'major' => $app->major,
-                    'personal_info' => $app->personalInfo,
+                    'personal_info' => $appPersonalInfo,
                 ];
             }
         }
@@ -152,11 +158,11 @@ class ProfileController extends Controller
             'faculty' => $user->faculty,
             'contact_info' => [
                 'email' => $user->email,
-                'phone' => $user->phone,
-                'current_address' => $user->current_address,
-                'province_city' => $user->province_city,
-                'district' => $user->district,
-                'commune' => $user->commune,
+                'phone' => $user->phone ?: $appPersonalInfo?->phone,
+                'current_address' => $user->current_address ?: $appPersonalInfo?->current_address,
+                'province_city' => $user->province_city ?: $appPersonalInfo?->province_city,
+                'district' => $user->district ?: $appPersonalInfo?->district_khan,
+                'commune' => $user->commune ?: $appPersonalInfo?->commune_sangkat,
             ],
             'preferences' => [
                 'preferred_language' => $user->preferred_language ?? 'en',

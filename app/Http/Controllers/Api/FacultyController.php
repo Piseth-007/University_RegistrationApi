@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Faculty\StoreFacultyRequest;
 use App\Http\Requests\Faculty\UpdateFacultyRequest;
 use App\Models\Faculty;
+use App\Services\AuditLogService;
 use App\Support\DashboardCache;
 use App\Support\QuerySearch;
 use Illuminate\Http\JsonResponse;
@@ -120,6 +121,16 @@ class FacultyController extends Controller
         MajorController::bumpCatalogVersion();
         DashboardCache::bump();
 
+        app(AuditLogService::class)->record(
+            $request->user(),
+            'faculty.created',
+            "Created faculty {$faculty->name} ({$faculty->short_name}).",
+            'Faculty',
+            $faculty->id,
+            ['slug' => $faculty->slug],
+            $request
+        );
+
         return response()->json([
             'message' => 'Faculty created successfully.',
             'data' => $faculty,
@@ -139,6 +150,16 @@ class FacultyController extends Controller
         Cache::forget("catalog:faculty:{$faculty->id}");
         MajorController::bumpCatalogVersion();
         DashboardCache::bump();
+
+        app(AuditLogService::class)->record(
+            $request->user(),
+            'faculty.updated',
+            "Updated faculty {$faculty->name} ({$faculty->short_name}).",
+            'Faculty',
+            $faculty->id,
+            ['slug' => $faculty->slug],
+            $request
+        );
 
         return response()->json([
             'message' => 'Faculty updated successfully.',
@@ -163,14 +184,26 @@ class FacultyController extends Controller
         return $slug;
     }
 
-    public function destroy(Faculty $faculty): JsonResponse
+    public function destroy(Request $request, Faculty $faculty): JsonResponse
     {
         $facultyId = $faculty->id;
+        $facultyName = $faculty->name;
+        $facultySlug = $faculty->slug;
         $faculty->delete();
         Cache::forget(self::CACHE_KEY_ACTIVE);
         Cache::forget("catalog:faculty:{$facultyId}");
         MajorController::bumpCatalogVersion();
         DashboardCache::bump();
+
+        app(AuditLogService::class)->record(
+            $request->user(),
+            'faculty.deleted',
+            "Deleted faculty {$facultyName}.",
+            'Faculty',
+            $facultyId,
+            ['slug' => $facultySlug],
+            $request
+        );
 
         return response()->json([
             'message' => 'Faculty deleted successfully.',

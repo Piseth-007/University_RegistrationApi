@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Application;
 use App\Models\Role;
 use App\Models\User;
 use App\Notifications\PasswordResetOtpNotification;
@@ -75,6 +76,55 @@ class ProfileAndPasswordApiTest extends TestCase
             ->assertJsonPath('data.contact_info.province_city', 'Phnom Penh')
             ->assertJsonPath('data.preferences.preferred_language', 'km')
             ->assertJsonPath('data.preferences.email_notifications', false);
+    }
+
+    public function test_student_profile_returns_application_personal_info_and_contact_fallbacks(): void
+    {
+        $student = User::factory()->create([
+            'name' => 'Dara Meas',
+            'email' => 'dara@example.com',
+            'role_id' => $this->studentRole->id,
+            'phone' => null,
+            'current_address' => null,
+            'province_city' => null,
+            'district' => null,
+            'commune' => null,
+        ]);
+
+        $application = Application::create([
+            'user_id' => $student->id,
+            'reference_number' => Application::generateReferenceNumber('2026-2027'),
+            'academic_year' => '2026-2027',
+            'status' => Application::STATUS_SUBMITTED,
+        ]);
+
+        $application->personalInfo()->create([
+            'full_name_english' => 'Dara Meas',
+            'full_name_khmer' => 'មាស តារា',
+            'gender' => 'Male',
+            'date_of_birth' => '2007-08-21',
+            'nationality' => 'Cambodian',
+            'phone' => '+855 12 888 999',
+            'current_address' => 'House 12, Street 2004',
+            'province_city' => 'Phnom Penh',
+            'district_khan' => 'Sen Sok',
+            'commune_sangkat' => 'Teuk Thla',
+        ]);
+
+        Sanctum::actingAs($student);
+
+        $this->getJson('/api/v1/profile')
+            ->assertOk()
+            ->assertJsonPath('data.latest_application.reference_number', $application->reference_number)
+            ->assertJsonPath('data.latest_application.personal_info.full_name_khmer', 'មាស តារា')
+            ->assertJsonPath('data.latest_application.personal_info.gender', 'Male')
+            ->assertJsonPath('data.latest_application.personal_info.date_of_birth', '2007-08-21')
+            ->assertJsonPath('data.latest_application.personal_info.nationality', 'Cambodian')
+            ->assertJsonPath('data.contact_info.phone', '+855 12 888 999')
+            ->assertJsonPath('data.contact_info.current_address', 'House 12, Street 2004')
+            ->assertJsonPath('data.contact_info.province_city', 'Phnom Penh')
+            ->assertJsonPath('data.contact_info.district', 'Sen Sok')
+            ->assertJsonPath('data.contact_info.commune', 'Teuk Thla');
     }
 
     public function test_authenticated_user_can_change_password(): void
